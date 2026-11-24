@@ -50,13 +50,9 @@ export class TypesGenerator {
 					if (node.collectionId || node.metadataOnly) {
 						continue;
 					}
-					// RegistryOf carries the value's whole chain, ancestors
-					// included; a `typeof` entry types only its own path, so
-					// its ancestors stay extracted unless a value of their
-					// own derives them
-					const covered = value.kind === 'registryOf'
-						? node.fullPath === value.fullPath || value.fullPath.startsWith(`${node.fullPath}.`)
-						: node.fullPath === value.fullPath;
+					// RegistryOf carries the value's whole chain, ancestors included.
+					const covered = node.fullPath === value.fullPath ||
+						value.fullPath.startsWith(`${node.fullPath}.`);
 					if (covered) {
 						result.add(node.fullPath);
 					}
@@ -84,9 +80,7 @@ export class TypesGenerator {
 			const binding = importName === value.name ? value.name : `${value.name} as ${importName}`;
 			names.push(binding);
 			group.set(value.sourceFile, names);
-			if (value.kind === 'registryOf') {
-				fromBuilder.push(`RegistryOf<typeof ${importName}>`);
-			}
+			fromBuilder.push(`RegistryOf<typeof ${importName}>`);
 		}
 		for (const [ sourceFile, names ] of named) {
 			const modulePath = this.resolveModulePath(sourceFile);
@@ -371,7 +365,7 @@ export class TypesGenerator {
 		lines.push(' * Usage: const SomeType = lookup(\'SomeType\'); // Fully typed!');
 		lines.push(' */');
 		lines.push('declare module \'mnemonica\' {');
-		const fromBuilder = this.builderValues.some(value => value.kind === 'registryOf');
+		const fromBuilder = this.builderValues.length > 0;
 		lines.push(`\tinterface TypeRegistry ${fromBuilder ? 'extends FromBuilder ' : ''}{`);
 
 		// Generate entries for all type paths that belong to the default/global collection.
@@ -399,12 +393,6 @@ export class TypesGenerator {
 			}
 		}
 
-		for (const value of this.builderValues) {
-			if (value.kind === 'typeof') {
-				const importName = this.builderImportName(value);
-				lines.push(`\t\t'${value.fullPath}': typeof ${importName};`);
-			}
-		}
 		lines.push('\t}');
 		lines.push('}');
 		lines.push('');

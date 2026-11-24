@@ -43,8 +43,6 @@ export interface BuilderValue {
 	name: string;
 	/** Module whose exported binding is imported by registry.ts. */
 	sourceFile: string;
-	/** RegistryOf for builder-held values, typeof for exported free defines. */
-	kind: 'registryOf' | 'typeof';
 	/** Full path of the constructor held by the exported value. */
 	fullPath: string;
 	/** True when the binding uses default-import syntax. */

@@ -285,15 +285,15 @@ describe('Builder pattern and custom collections', () => {
 		});
 	});
 
-	describe('explicit-source define() and lookup()', () => {
-		it('should handle define(source, "TypeName", handler) for collection root', () => {
+	describe('.call define() and lookup()', () => {
+		it('should handle define.call() for a collection root with fields and config', () => {
 			const source = `
 				import { define, createTypesCollection } from 'mnemonica';
 
 				const MyCollection = createTypesCollection();
-				define(MyCollection, 'User', function (data: { id: string }) {
+				define.call(MyCollection, 'User', function (data: { id: string }) {
 					this.id = data.id;
-				});
+				}, { strictChain: false, blockErrors: true });
 			`;
 
 			const result = analyzer.analyzeSource(source);
@@ -302,9 +302,13 @@ describe('Builder pattern and custom collections', () => {
 			expect(result.types).to.have.length(1);
 			expect(result.types[ 0 ].name).to.equal('User');
 			expect(result.types[ 0 ].collectionId).to.be.a('string');
+			expect(result.types[ 0 ].properties.get('id')?.type).to.equal('string');
+			const definition = analyzer.getDefinitions().get(result.types[ 0 ].fullPath);
+			expect(definition?.strictChain).to.equal(false);
+			expect(definition?.blockErrors).to.equal(true);
 		});
 
-		it('should handle define(source, "SubType", handler) for existing type', () => {
+		it('should handle define.call() for an existing type with fields and config', () => {
 			const source = `
 				import { define, createTypesCollection } from 'mnemonica';
 
@@ -312,9 +316,9 @@ describe('Builder pattern and custom collections', () => {
 				const User = MyCollection.define('User', function (data: { id: string }) {
 					this.id = data.id;
 				});
-				define(User, 'Admin', function (data: { role: string }) {
+				define.call(User, 'Admin', function (data: { role: string }) {
 					this.role = data.role;
-				});
+				}, { strictChain: false, blockErrors: true });
 			`;
 
 			const result = analyzer.analyzeSource(source);
@@ -322,6 +326,30 @@ describe('Builder pattern and custom collections', () => {
 			const admin = result.types.find(t => t.name === 'Admin' && t.parent?.name === 'User');
 			expect(admin).to.exist;
 			expect(admin?.collectionId).to.be.a('string');
+			expect(admin?.properties.get('role')?.type).to.equal('string');
+			const definition = admin && analyzer.getDefinitions().get(admin.fullPath);
+			expect(definition?.strictChain).to.equal(false);
+			expect(definition?.blockErrors).to.equal(true);
+		});
+
+		it('should handle define.call() on the module object as a free definition', () => {
+			const source = `
+				import { define, mnemonica } from 'mnemonica';
+
+				export const Root = define.call(mnemonica, 'Root', function (data: { id: string }) {
+					this.id = data.id;
+				}, { strictChain: false, blockErrors: true });
+			`;
+
+			const result = analyzer.analyzeSource(source);
+
+			expect(result.errors).to.have.length(0);
+			expect(result.types).to.have.length(1);
+			expect(result.types[ 0 ].fullPath).to.equal('Root');
+			expect(result.types[ 0 ].properties.get('id')?.type).to.equal('string');
+			expect(analyzer.getDefinitions().get('Root')?.strictChain).to.equal(false);
+			expect(analyzer.getDefinitions().get('Root')?.blockErrors).to.equal(true);
+			expect(analyzer.getBuilderValues()).to.have.length(0);
 		});
 	});
 
@@ -541,7 +569,25 @@ describe('Builder pattern and custom collections', () => {
 	});
 
 	describe('usage tracking for builder APIs', () => {
-		it('should track lookup(source, path) as a usage of the resolved type', () => {
+		it('should track lookup.call(this, path) as a usage of the resolved type', () => {
+			const defineSource = `
+				import { mnemonica } from 'mnemonica';
+				mnemonica.define('User', function () {});
+			`;
+			const usageSource = `
+				import { lookup, mnemonica } from 'mnemonica';
+				const UserCtor = lookup.call(mnemonica, 'User');
+			`;
+
+			analyzer.analyzeSource(defineSource);
+			analyzer.resetUsages();
+			analyzer.analyzeSource(usageSource);
+
+			const usages = analyzer.getUsages();
+			expect(usages.has('User')).to.be.true;
+		});
+
+		it('should not track the removed lookup(source, path) form', () => {
 			const defineSource = `
 				import { mnemonica } from 'mnemonica';
 				mnemonica.define('User', function () {});
@@ -556,7 +602,7 @@ describe('Builder pattern and custom collections', () => {
 			analyzer.analyzeSource(usageSource);
 
 			const usages = analyzer.getUsages();
-			expect(usages.has('User')).to.be.true;
+			expect(usages.has('User')).to.be.false;
 		});
 
 		it('should track App.lookup("User") as a usage of User', () => {
@@ -887,6 +933,50 @@ describe('derived default registry', () => {
 		expect(registry).to.include('\'Inline\': RegistryEntry<Inline, \'Inline\', object, [g: string]>;');
 		expect(registry).not.to.include('\'User\': new');
 		expect(registry).not.to.include('\'User.Session\': new');
+	});
+
+	it('should keep exported function and arrow-class free defines extracted', () => {
+		const source = `
+			import { define } from 'mnemonica';
+
+			export const Widget = define(function Widget (this: { id: string }) {});
+			export const Gadget = define(() => class Gadget {});
+		`;
+
+		analyzer.analyzeSource(source, 'src/free.ts');
+		const generator = new TypesGenerator(analyzer.getGraph(), false, '.tactica', undefined, analyzer.getBuilderValues());
+		const registry = generator.generateTypeRegistry().content;
+
+		expect(analyzer.getBuilderValues()).to.have.length(0);
+		expect(registry).to.include('\'Widget\': RegistryEntry<Widget,');
+		expect(registry).to.include('\'Gadget\': RegistryEntry<Gadget,');
+		expect(registry).to.not.include('RegistryOf<typeof Widget>');
+		expect(registry).to.not.include('RegistryOf<typeof Gadget>');
+		expect(registry).to.not.include('\'Widget\': typeof Widget;');
+		expect(registry).to.not.include('\'Gadget\': typeof Gadget;');
+	});
+
+	it('should extract every .call value with the global registry', () => {
+		const source = `
+			import { define, mnemonica } from 'mnemonica';
+
+			export const App = mnemonica.define('Widget', function () {});
+			export const Part = define.call(App, 'Part', function (this: { id: string }) {});
+			export const Free = define('Free', function () {});
+			export const FreePart = define.call(Free, 'FreePart', function () {});
+		`;
+
+		analyzer.analyzeSource(source, 'src/call-derivation.ts');
+		const generator = new TypesGenerator(analyzer.getGraph(), false, '.tactica', undefined, analyzer.getBuilderValues());
+		const registry = generator.generateTypeRegistry().content;
+
+		expect(registry).to.include('type FromBuilder = RegistryOf<typeof App>;');
+		expect(registry).to.not.include('RegistryOf<typeof Part>');
+		expect(registry).to.not.include('RegistryOf<typeof Free>');
+		expect(registry).to.not.include('RegistryOf<typeof FreePart>');
+		expect(registry).to.include('\'Widget.Part\': RegistryEntry<Widget_Part,');
+		expect(registry).to.include('\'Free\': RegistryEntry<Free,');
+		expect(registry).to.include('\'Free.FreePart\': RegistryEntry<Free_FreePart,');
 	});
 
 	it('should resolve aliased, later, and default exports', () => {

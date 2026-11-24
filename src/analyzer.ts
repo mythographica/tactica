@@ -33,7 +33,6 @@ interface BuilderExport {
 interface BuilderCandidate {
 	name: string;
 	sourceFile: string;
-	kind: 'registryOf' | 'typeof';
 	fullPath: string;
 	exports: BuilderExport[];
 	excluded: boolean;
@@ -196,8 +195,8 @@ export class MnemonicaAnalyzer {
 	private excludedTypePaths = new Set<string>();
 	// Type paths defined on a chain that starts at the free define() or
 	// lookup(): such a chain carries the global TypeRegistry itself, so its
-	// exported values enter the registry as `typeof X`, never through
-	// RegistryOf (TypeRegistry would be its own base: TS2456/TS2310).
+	// exported values are extracted, never derived through RegistryOf
+	// (TypeRegistry would be its own base: TS2456/TS2310).
 	// Sticky across passes, like excludedTypePaths
 	private freeChainTypePaths = new Set<string>();
 	private generatedTypeImports = new Map<string, Set<string>>();
@@ -412,7 +411,7 @@ export class MnemonicaAnalyzer {
 				continue;
 			}
 			for (const exported of candidate.exports) {
-				const key =`${candidate.kind}|${exported.sourceFile}|${exported.name}|${candidate.fullPath}`;
+				const key =`${exported.sourceFile}|${exported.name}|${candidate.fullPath}`;
 				if (seen.has(key)) {
 					continue;
 				}
@@ -420,7 +419,6 @@ export class MnemonicaAnalyzer {
 				result.push({
 					name          : exported.name,
 					sourceFile    : exported.sourceFile,
-					kind          : candidate.kind,
 					fullPath      : candidate.fullPath,
 					defaultImport : exported.defaultImport
 				});
@@ -2352,6 +2350,18 @@ export class MnemonicaAnalyzer {
 	}
 
 	/**
+	 * Check for define.call/lazy.call/lookup.call, whose first argument is this.
+	 */
+	private isCallForm (call: ts.CallExpression, name: 'define' | 'lazy' | 'lookup'): boolean {
+		const { expression } = call;
+		const result = ts.isPropertyAccessExpression(expression) &&
+			expression.name.text === 'call' &&
+			ts.isIdentifier(expression.expression) &&
+			expression.expression.text === name;
+		return result;
+	}
+
+	/**
 	 * Check if a node is a define() call
 	 */
 	private isDefineCall (node: ts.Node): node is ts.CallExpression {
@@ -2363,6 +2373,10 @@ export class MnemonicaAnalyzer {
 
 		// Check for direct call: define('TypeName', ...)
 		if (ts.isIdentifier(expression) && expression.text === 'define') {
+			return true;
+		}
+
+		if (this.isCallForm(node, 'define')) {
 			return true;
 		}
 
@@ -2386,6 +2400,10 @@ export class MnemonicaAnalyzer {
 
 		// Check for direct call: lazy('TypeName', getter, ...)
 		if (ts.isIdentifier(expression) && expression.text === 'lazy') {
+			return true;
+		}
+
+		if (this.isCallForm(node, 'lazy')) {
 			return true;
 		}
 
@@ -2426,8 +2444,8 @@ export class MnemonicaAnalyzer {
 		* Extract config options from define() call
 		*/
 	private extractConfig (call: ts.CallExpression): { strictChain?: boolean; blockErrors?: boolean } {
-		// Config is the third argument: define('Name', handler, config)
-		const [ , , configArg ] = call.arguments;
+		// define('Name', handler, config) / define.call(this, 'Name', handler, config)
+		const configArg = this.isCallForm(call, 'define') ? call.arguments[ 3 ] : call.arguments[ 2 ];
 		if (!configArg || !ts.isObjectLiteralExpression(configArg)) {
 			return {};
 		}
@@ -2646,7 +2664,7 @@ export class MnemonicaAnalyzer {
 		const { line, character } = ts.getLineAndCharacterOfPosition(sourceFile, startPos);
 
 		// The unnamed forms — lazy(getter), Type.lazy(getter, config?),
-		// lazy(source, getter, config?) — throw TYPENAME_MUST_BE_A_STRING at
+		// lazy.call(this, getter, config?) — throw TYPENAME_MUST_BE_A_STRING at
 		// runtime (the name is required), so generating a type from the
 		// getter's constructor name would bless code that crashes. They are
 		// an analyzer error naming the call site and the required form.
@@ -2741,10 +2759,9 @@ export class MnemonicaAnalyzer {
 
 	/**
 	 * Extract lazy() call arguments into a normalized shape.
-	 * Handles named/unnamed and explicit-source forms, both as free calls
-	 * and as method calls. The unnamed shapes return `name: undefined` —
-	 * processLazyCall rejects them with an analyzer error (the runtime
-	 * requires the name), so no type is generated for them.
+	 * Handles named/unnamed free, method, and .call forms. The unnamed shapes
+	 * return `name: undefined` — processLazyCall rejects them with an analyzer
+	 * error (the runtime requires the name), so no type is generated for them.
 	 */
 	private extractLazyCallArgs (call: ts.CallExpression): {
 		source?: ts.Expression;
@@ -2753,7 +2770,8 @@ export class MnemonicaAnalyzer {
 		config?: ts.Expression;
 	} | undefined {
 		const args = call.arguments;
-		const isMethodCall = ts.isPropertyAccessExpression(call.expression);
+		const isCallForm = this.isCallForm(call, 'lazy');
+		const isMethodCall = ts.isPropertyAccessExpression(call.expression) && !isCallForm;
 
 		if (isMethodCall) {
 			// Source is the object of the property access: Type.lazy(...)
@@ -2782,19 +2800,24 @@ export class MnemonicaAnalyzer {
 			};
 		}
 
-		// Free call: lazy(...)
+		// Free call: lazy(...) or lazy.call(this, ...)
 		if (args.length === 0) {
 			return undefined;
 		}
 
 		const [ firstArg ] = args;
 
-		// Explicit-source form: lazy(source, 'Name', getter, config?)
-		// or lazy(source, getter, config?)
-		if (args.length >= 2 && ts.isIdentifier(firstArg)) {
+		// A computed this cannot be resolved to a collection or type.
+		if (isCallForm && !ts.isIdentifier(firstArg)) {
+			return undefined;
+		}
+
+		// lazy.call(this, 'Name', getter, config?)
+		// or lazy.call(this, getter, config?)
+		if (isCallForm && args.length >= 2 && ts.isIdentifier(firstArg)) {
 			const [ , secondArg ] = args;
 			if (ts.isStringLiteral(secondArg)) {
-				// lazy(source, 'Name', getter, config?)
+				// lazy.call(this, 'Name', getter, config?)
 				if (args.length < 3) {
 					return undefined;
 				}
@@ -2805,7 +2828,7 @@ export class MnemonicaAnalyzer {
 					config : args[ 3 ],
 				};
 			}
-			// lazy(source, getter, config?)
+			// lazy.call(this, getter, config?)
 			return {
 				source : firstArg,
 				getter : secondArg,
@@ -2910,8 +2933,7 @@ export class MnemonicaAnalyzer {
 
 	/**
 	 * Extract the full lazy() call context: type name, parent type, and collection.
-	 * Handles direct calls, property-access calls, chained calls, and the
-	 * explicit-source form `lazy(source, 'TypeName', getter)`.
+	 * Handles direct calls, property-access calls, chained calls, and .call forms.
 	 */
 	private extractLazyContext (call: ts.CallExpression, sourceFile: ts.SourceFile): {
 		typeName?: string;
@@ -2936,8 +2958,8 @@ export class MnemonicaAnalyzer {
 
 		const { expression } = call;
 
-		// Direct call: lazy('TypeName', ...) or lazy(source, 'TypeName', getter)
-		if (ts.isIdentifier(expression) && expression.text === 'lazy') {
+		// Direct call: lazy('TypeName', ...) or lazy.call(this, 'TypeName', getter)
+		if (this.isCallForm(call, 'lazy') || (ts.isIdentifier(expression) && expression.text === 'lazy')) {
 			if (args.source && ts.isIdentifier(args.source)) {
 				const sourceContext = this.resolveDefineSource(args.source.text);
 				return {
@@ -3096,20 +3118,16 @@ export class MnemonicaAnalyzer {
 	/**
 	 * True when a define hop sits on a chain that starts at the free
 	 * define() or lookup() — the value then carries the global
-	 * TypeRegistry, not a registry of its own. Free when: the call is the
-	 * free `define('X', …)` / `lazy('X', …)` root (an explicit-source
-	 * `define(source, 'X', …)` only when its source is free); its parent
-	 * type was defined on a free chain; or its receiver chain starts at the
-	 * imported free `define`/`lookup` (`define('A').define('B')`,
-	 * `lookup('A').define('B')`), or at a namespace/default import other
-	 * than through its `.mnemonica` builder object (`ns.define('A')`,
-	 * `ns.lookup('A').define('B')`). A free hop's path is recorded, so the
-	 * next hop on the chain sees its parent as free.
+	 * TypeRegistry, not a registry of its own. Every direct free define/lazy
+	 * and every .call hop is free: core types .call with the global registry
+	 * whatever this is. Method chains follow their imported free define/lookup
+	 * or namespace root. A free hop's path is recorded, so the next hop on the
+	 * chain sees its parent as free.
 	 */
 	private isFreeChainHop (call: ts.CallExpression, parentNode: TypeNode | undefined, fullPath: string): boolean {
 		const callee = call.expression;
-		const [ firstArg ] = call.arguments;
-		const freeRoot = ts.isIdentifier(callee) && firstArg !== undefined && ts.isStringLiteralLike(firstArg);
+		const isCallForm = this.isCallForm(call, 'define') || this.isCallForm(call, 'lazy');
+		const freeRoot = ts.isIdentifier(callee);
 		// walk to the chain's start, keeping the member read right off it
 		let base: ts.Expression | undefined = ts.isPropertyAccessExpression(callee) ? callee.expression : undefined;
 		let firstMember = ts.isPropertyAccessExpression(callee) ? callee.name.text : undefined;
@@ -3122,13 +3140,14 @@ export class MnemonicaAnalyzer {
 		const importedAs = base && ts.isIdentifier(base)
 			? this.mnemonicaNamedImports.get(this.currentReferencedTypeFile)?.get(base.text)
 			: undefined;
-		const viaNamespace = base !== undefined && ts.isIdentifier(base) &&
+		const viaNamespace = !isCallForm && base !== undefined && ts.isIdentifier(base) &&
 			this.moduleNamespaceVariables.has(base.text) &&
 			firstMember !== 'mnemonica';
+		const importedFree = !isCallForm && (importedAs === 'define' || importedAs === 'lookup');
 		const free = freeRoot ||
+			isCallForm ||
 			(parentNode !== undefined && this.freeChainTypePaths.has(parentNode.fullPath)) ||
-			importedAs === 'define' ||
-			importedAs === 'lookup' ||
+			importedFree ||
 			viaNamespace;
 		if (free) {
 			this.freeChainTypePaths.add(fullPath);
@@ -3139,7 +3158,6 @@ export class MnemonicaAnalyzer {
 	private recordBuilderCandidate (
 		name: string,
 		fullPath: string,
-		kind: 'registryOf' | 'typeof',
 		sourceFile: ts.SourceFile,
 		declaration: ts.VariableDeclaration,
 		excluded: boolean
@@ -3147,7 +3165,6 @@ export class MnemonicaAnalyzer {
 		const candidate: BuilderCandidate = {
 			name,
 			sourceFile : sourceFile.fileName,
-			kind,
 			fullPath,
 			exports    : [],
 			excluded
@@ -3267,13 +3284,10 @@ export class MnemonicaAnalyzer {
 							this.excludedTypePaths.add(fullPath);
 						}
 						// A free-chain value stays extracted: it carries the
-						// global TypeRegistry, so deriving it is circular
-						// (RegistryOf) or grows faster than the type count
-						// (typeof). Only builder values with a registry of
-						// their own are derived
+						// global TypeRegistry, so deriving it is circular.
+						// Only builder values with a registry of their own are derived.
 						if (!this.isFreeChainHop(call, parentNode, fullPath)) {
-							const kind = ts.isIdentifier(call.expression) ? 'typeof' : 'registryOf';
-							this.recordBuilderCandidate(varName, fullPath, kind, sourceFile, current, excluded);
+							this.recordBuilderCandidate(varName, fullPath, sourceFile, current, excluded);
 						}
 					}
 					this.variableToTypeMap.set(varName, fullPath);
@@ -3745,7 +3759,7 @@ export class MnemonicaAnalyzer {
 	 * Extract type name from define() call arguments.
 	 * Handles:
 	 *   define('TypeName', handler)
-	 *   define(source, 'TypeName', handler)   // explicit-source form
+	 *   define.call(this, 'TypeName', handler)
 	 *   define(function TypeName() {})
 	 *   define(() => class TypeName {})
 	 */
@@ -3758,8 +3772,9 @@ export class MnemonicaAnalyzer {
 
 		const [ firstArg ] = args;
 
-		// Explicit-source form: define(source, 'TypeName', handler)
-		if (args.length >= 2 && ts.isIdentifier(firstArg) && ts.isStringLiteral(args[ 1 ])) {
+		// define.call(this, 'TypeName', handler)
+		if (this.isCallForm(call, 'define') && args.length >= 2 &&
+			ts.isIdentifier(firstArg) && ts.isStringLiteral(args[ 1 ])) {
 			return args[ 1 ].text;
 		}
 
@@ -3903,8 +3918,7 @@ export class MnemonicaAnalyzer {
 
 	/**
 	 * Extract the full define() call context: type name, parent type, and collection.
-	 * Handles direct calls, property-access calls, chained calls, and the
-	 * explicit-source form `define(source, 'TypeName', handler)`.
+	 * Handles direct calls, property-access calls, chained calls, and .call forms.
 	 */
 	private extractDefineContext (call: ts.CallExpression, typeNameOverride?: string): {
 		typeName?: string;
@@ -3918,9 +3932,8 @@ export class MnemonicaAnalyzer {
 
 		const { expression } = call;
 
-		// Direct call: define('TypeName', ...) or define(source, 'TypeName', handler)
-		if (ts.isIdentifier(expression) && expression.text === 'define') {
-			// Explicit-source form: define(source, 'TypeName', handler)
+		// define.call(this, 'TypeName', handler)
+		if (this.isCallForm(call, 'define')) {
 			if (call.arguments.length >= 2 && ts.isIdentifier(call.arguments[ 0 ])) {
 				const sourceName = call.arguments[ 0 ].text;
 				const sourceContext = this.resolveDefineSource(sourceName);
@@ -3930,8 +3943,11 @@ export class MnemonicaAnalyzer {
 					collectionId : sourceContext.collectionId,
 				};
 			}
+			return { typeName };
+		}
 
-			// Plain root define in default collection
+		// Plain root define in default collection
+		if (ts.isIdentifier(expression) && expression.text === 'define') {
 			return { typeName };
 		}
 
@@ -4042,6 +4058,9 @@ export class MnemonicaAnalyzer {
 		if (ts.isIdentifier(expr) && expr.text === 'lookup') {
 			return true;
 		}
+		if (this.isCallForm(node, 'lookup')) {
+			return true;
+		}
 		if (ts.isPropertyAccessExpression(expr) && expr.name.text === 'lookup') {
 			return true;
 		}
@@ -4052,7 +4071,7 @@ export class MnemonicaAnalyzer {
 	 * Resolve a lookup() call to a dotted type path (best effort).
 	 * Handles:
 	 *   lookup('User')
-	 *   lookup(source, 'User')
+	 *   lookup.call(this, 'User')
 	 *   App.lookup('User')
 	 *   collection.lookup('User.Admin')
 	 */
@@ -4063,7 +4082,7 @@ export class MnemonicaAnalyzer {
 		}
 
 		// Single-arg lookup: lookup('User') or App.lookup('User')
-		if (args.length === 1) {
+		if (args.length === 1 && !this.isCallForm(call, 'lookup')) {
 			const [ arg ] = args;
 			if (ts.isStringLiteral(arg) || ts.isNoSubstitutionTemplateLiteral(arg)) {
 				const path = arg.text;
@@ -4097,8 +4116,8 @@ export class MnemonicaAnalyzer {
 			return undefined;
 		}
 
-		// Two-arg lookup: lookup(source, 'User')
-		if (args.length >= 2) {
+		// Two-arg lookup: lookup.call(this, 'User')
+		if (args.length >= 2 && this.isCallForm(call, 'lookup')) {
 			const [ sourceArg, pathArg ] = args;
 			if (!ts.isIdentifier(sourceArg) || !ts.isStringLiteral(pathArg)) {
 				return undefined;
@@ -4329,14 +4348,17 @@ export class MnemonicaAnalyzer {
 				: '';
 		let handler: ts.Expression | undefined;
 
-		if (name === 'lazy') {
+		if (name === 'lazy' || this.isCallForm(call, 'lazy')) {
 			const lazyArgs = this.extractLazyCallArgs(call);
 			if (lazyArgs) {
 				handler = this.unwrapLazyGetter(lazyArgs.getter);
 			}
 		} else {
 			const args = call.arguments;
-			if (ts.isStringLiteral(args[ 0 ])) {
+			if (this.isCallForm(call, 'define')) {
+				const [ , , callHandler ] = args;
+				handler = callHandler;
+			} else if (ts.isStringLiteral(args[ 0 ])) {
 				const [ , modernHandler ] = args;
 				handler = modernHandler;
 			} else {
@@ -5552,10 +5574,9 @@ export class MnemonicaAnalyzer {
 			}
 		}
 	
-		// Check for lookup('TypeName') or lookup(source, 'TypeName') calls
+		// Check for lookup('TypeName') or lookup.call(this, 'TypeName') calls
 		if (ts.isCallExpression(node) && node.expression) {
-			const funcName = this.getFunctionName(node.expression);
-			if (funcName === 'lookup' && node.arguments.length > 0) {
+			if (this.isLookupCall(node) && node.arguments.length > 0) {
 				const typePath = this.resolveLookupPath(node);
 				if (typePath) {
 					const { line, character } = ts.getLineAndCharacterOfPosition(

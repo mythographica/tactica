@@ -247,14 +247,13 @@ A project may use both of mnemonica's typing paths: builder values and tactica. 
 
 **Derived** (the type comes from the value itself):
 
-- builder chains held in an exported value on the default collection: `export const App = mnemonica.define(…).define(…)`, and `export const Sessions = App.lookup('User').define('Session', …)`. Every exported value is included, so a subtype defined in a later statement is in the registry; `registry.ts` extends the intersection of their `RegistryOf<typeof X>`;
-- an explicit-source `define(App, 'Name', …)` on such a builder value enters as `typeof X`.
+- builder chains held in an exported value on the default collection: `export const App = mnemonica.define(…).define(…)`, and `export const Sessions = App.lookup('User').define('Session', …)`. Every exported value is included, so a subtype defined in a later statement is in the registry; `registry.ts` extends the intersection of their `RegistryOf<typeof X>`.
 
 Aliases in `types.ts` read derived instances back with `LookedUpInstance<TypeRegistry, 'Path'>`.
 
 **Extracted** (tactica reads the source):
 
-- every `define` on a free chain, exported or not: the free `define('Widget', …)`, a subtype defined on it (`Widget.define('Part', …)`), and chains starting at the free `define` or `lookup` (`define('A').define('B')`, `lookup('A').define('B')`). A namespace or default import of `'mnemonica'` (`import * as ns`, `import mn`) is the module, so `ns.define(…)` is the free `define` too; only its `ns.mnemonica` member is the builder. Such a value carries the global `TypeRegistry` itself; deriving it would make the registry its own base;
+- every direct free `define`/`lazy` and every `define.call`/`lazy.call` result, exported or not: core types `.call` with the global `TypeRegistry` whatever `this` is. This includes the free `define('Widget', …)`, `define(function Widget() {})`, `define(() => class Widget {})`, a subtype defined on a free-chain type (`Widget.define('Part', …)`), and chains starting at the free `define` or `lookup` (`define('A').define('B')`, `lookup('A').define('B')`). A namespace or default import of `'mnemonica'` (`import * as ns`, `import mn`) is the module, so `ns.define(…)` is the free `define` too; only its `ns.mnemonica` member is the builder. Such a value carries the global `TypeRegistry` itself; deriving it would make the registry its own base;
 - `@decorate` (and typeomatica's `@Strict` beside it), topologica directory types, Option B collections;
 - a handler that uses a type from the generated `.tactica` anywhere in its signature (`this`, a parameter, the return type), and every exported value whose chain passes through such a handler. Deriving those would be circular: the value's type would depend on the registry it is part of. The generated type counts however it is reached: imported by a relative path, a tsconfig `paths` alias or from a custom `--output` directory, named directly or through your own type aliases and interfaces (followed across files and `extends` clauses).
 
@@ -300,7 +299,7 @@ const AdminType = UserType.lazy('AdminType', () => class AdminType {
 });
 ```
 
-The name is required — the runtime throws `TYPENAME_MUST_BE_A_STRING` for the unnamed forms (`lazy(getter)`, `Type.lazy(getter)`, `lazy(source, getter)`), so tactica reports them as analyzer errors naming the call site and generates no type for them. The named forms are all recognized: free `lazy('Name', getter)`, method `Type.lazy('Name', getter)`, chained `define('A').lazy('B', getter)`, and explicit-source `lazy(source, 'Name', getter)`. The getter is followed, and the returned constructor is analyzed like a direct `define()` handler — properties and constructor parameters are extracted and emitted in `types.ts` / `registry.ts` like any other type.
+The name is required — the runtime throws `TYPENAME_MUST_BE_A_STRING` for the unnamed forms (`lazy(getter)`, `Type.lazy(getter)`, `lazy.call(this, getter)`), so tactica reports them as analyzer errors naming the call site and generates no type for them. The named forms are all recognized: free `lazy('Name', getter)`, method `Type.lazy('Name', getter)`, chained `define('A').lazy('B', getter)`, and `lazy.call(this, 'Name', getter)`. The getter is followed, and the returned constructor is analyzed like a direct `define()` handler — properties and constructor parameters are extracted and emitted in `types.ts` / `registry.ts` like any other type.
 
 ### Construction shapes beyond plain `new`
 
@@ -337,16 +336,16 @@ App.lookup('UserType').define('GuestType', function (this: { token: string }) {
 });
 ```
 
-It also recognizes the explicit-source APIs:
+It also recognizes the `.call` APIs, where the first argument supplies `this`:
 
 ```ts
 import { define, lookup } from 'mnemonica';
 
-const AdminType = define(UserType, 'AdminType', function (this: { role: string }) {
+const AdminType = define.call(UserType, 'AdminType', function (this: { role: string }) {
     this.role = 'admin';
 });
 
-const AdminCtor = lookup(App, 'UserType.AdminType');
+const AdminCtor = lookup.call(App, 'UserType.AdminType');
 ```
 
 ### Looped defines with computed names

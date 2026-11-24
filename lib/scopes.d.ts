@@ -95,7 +95,7 @@ export declare class LocalScopeWalker {
      */
     private static unwrapPropertyAccess;
     /**
-     * `lookup('A.B')`, `App.lookup('A.B')`, `lookup(source, 'A.B')` → the
+     * `lookup('A.B')`, `App.lookup('A.B')`, `lookup.call(this, 'A.B')` → the
      * string-literal path plus the receiver's root identifier when there is
      * one. Only literal paths are tracked: a computed path is data the static
      * walker cannot follow, so it is skipped (the analyzer's usage pass still

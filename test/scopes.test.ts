@@ -269,14 +269,24 @@ describe('LocalScopeWalker', () => {
 			expect(variable?.typePath).to.equal('UserEntity.UserResponse');
 		});
 
-		it('should resolve the explicit-source form lookup(source, \'UserEntity\')', () => {
+		it('should resolve lookup.call(this, \'UserEntity\')', () => {
+			const code = [
+				'const Ctor = lookup.call(App, \'UserEntity\');',
+				'',
+			].join('\n');
+			const { analysis } = walkInline({ 'lookup-call.ts' : code }, resolver);
+			const variable = analysis.variables.get(`${virtualPath('lookup-call.ts')}#Ctor`);
+			expect(variable?.typePath).to.equal('UserEntity');
+		});
+
+		it('should not bind the removed lookup(source, path) form', () => {
 			const code = [
 				'const Ctor = lookup(App, \'UserEntity\');',
 				'',
 			].join('\n');
 			const { analysis } = walkInline({ 'lookup-source.ts' : code }, resolver);
 			const variable = analysis.variables.get(`${virtualPath('lookup-source.ts')}#Ctor`);
-			expect(variable?.typePath).to.equal('UserEntity');
+			expect(variable?.typePath).to.equal(undefined);
 		});
 
 		it('should fall back to the literal path when the receiver is unknown', () => {

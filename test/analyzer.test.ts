@@ -301,10 +301,10 @@ describe('MnemonicaAnalyzer', () => {
 			expect(result.errors[ 0 ].message).to.equal('lazy() requires a type name: lazy(\'Name\', getter)');
 		});
 
-		it('should reject the unnamed explicit-source lazy() form (lazy(source, getter))', () => {
+		it('should reject the unnamed lazy.call() form (lazy.call(this, getter))', () => {
 			const source = `
 				const Parent = define('Parent', function () {});
-				const Child = lazy(Parent, () => class Child {});
+				const Child = lazy.call(Parent, () => class Child {});
 			`;
 
 			const result = analyzer.analyzeSource(source);
@@ -350,12 +350,12 @@ describe('MnemonicaAnalyzer', () => {
 			expect(type.properties.get('x')?.type).to.equal('number');
 		});
 
-		it('should detect explicit-source lazy() call', () => {
+		it('should detect lazy.call() with fields and config', () => {
 			const source = `
 				const Parent = define('Parent', function () {});
-				const Child = lazy(Parent, 'Child', () => class Child {
+				const Child = lazy.call(Parent, 'Child', () => class Child {
 					age: number = 0;
-				});
+				}, { strictChain: false, blockErrors: true });
 			`;
 
 			const result = analyzer.analyzeSource(source);
@@ -366,6 +366,39 @@ describe('MnemonicaAnalyzer', () => {
 			expect(child).to.exist;
 			expect(child?.name).to.equal('Child');
 			expect(child?.properties.get('age')?.type).to.equal('number');
+			const definition = analyzer.getDefinitions().get('Parent.Child');
+			expect(definition?.strictChain).to.equal(false);
+			expect(definition?.blockErrors).to.equal(true);
+		});
+
+		it('should not generate types for removed source-argument define() or lazy()', () => {
+			const source = `
+				const Parent = define('Parent', function () {});
+				const DefinedChild = define(Parent, 'DefinedChild', function () {});
+				const LazyChild = lazy(Parent, 'LazyChild', () => class LazyChild {});
+			`;
+
+			const result = analyzer.analyzeSource(source);
+
+			expect(result.types.map(t => t.fullPath)).to.deep.equal([ 'Parent' ]);
+			expect(result.errors).to.have.length(2);
+		});
+
+		it('should reject define.call() and lazy.call() with a computed this', () => {
+			const source = `
+				import { define, lazy, mnemonica } from 'mnemonica';
+				const App = mnemonica.define('Widget', function () {});
+				const Part = define.call(App.lookup('Widget'), 'Part', function () {});
+				const LazyPart = lazy.call(App.lookup('Widget'), 'LazyPart', () => class LazyPart {});
+			`;
+
+			const result = analyzer.analyzeSource(source);
+
+			expect(result.types.map(t => t.fullPath)).to.deep.equal([ 'Widget' ]);
+			expect(result.errors.map(error => error.message)).to.deep.equal([
+				'Could not extract type name from define() call',
+				'Could not extract type name from lazy() call',
+			]);
 		});
 
 		it('should handle define().lazy() chain', () => {
@@ -526,6 +559,22 @@ describe('MnemonicaAnalyzer', () => {
 			const run = analyzer.getGraph().findType('Run');
 			expect(run).to.exist;
 			expect(Array.from(run!.children.keys())).to.deep.equal([ 'Prepare', 'Produce' ]);
+		});
+
+		it('should keep loop keys at root when a type variable has the same name', () => {
+			const source = `
+				const key = define('Key', function () {});
+				const Data = { Alpha: 1, Beta: 2 };
+				for (const key of Object.keys(Data)) {
+					define(key, function () {});
+				}
+			`;
+
+			const result = analyzer.analyzeSource(source);
+
+			expect(result.errors).to.have.length(0);
+			expect(result.types.map(t => t.fullPath)).to.deep.equal([ 'Key', 'Alpha', 'Beta' ]);
+			expect(analyzer.getGraph().findType('Key.Alpha')).to.equal(undefined);
 		});
 
 		it('should accept inline keyof and keep the per-key duplicate law', () => {

@@ -51,7 +51,7 @@ interface PendingVariable {
 	newChainRest?: string[];
 	/** String-literal path of a `lookup('A.B')` initializer */
 	lookupPath?: string;
-	/** Root identifier of the receiver for `receiver.lookup('A.B')` / `lookup(source, 'A.B')` */
+	/** Root identifier of the receiver for `receiver.lookup('A.B')` / `lookup.call(this, 'A.B')` */
 	lookupReceiver?: string;
 	/** The lookup() call node itself — handed to the resolver's lookup-law delegate */
 	lookupCall?: ts.CallExpression;
@@ -505,7 +505,7 @@ export class LocalScopeWalker {
 	}
 
 	/**
-	 * `lookup('A.B')`, `App.lookup('A.B')`, `lookup(source, 'A.B')` → the
+	 * `lookup('A.B')`, `App.lookup('A.B')`, `lookup.call(this, 'A.B')` → the
 	 * string-literal path plus the receiver's root identifier when there is
 	 * one. Only literal paths are tracked: a computed path is data the static
 	 * walker cannot follow, so it is skipped (the analyzer's usage pass still
@@ -514,6 +514,18 @@ export class LocalScopeWalker {
 	private static unwrapLookupCall (call: ts.CallExpression): { path: string; receiver?: string } | undefined {
 		const { expression } = call;
 		const [ firstArg, secondArg ] = call.arguments;
+		const isCallForm = ts.isPropertyAccessExpression(expression) &&
+			expression.name.text === 'call' &&
+			ts.isIdentifier(expression.expression) &&
+			expression.expression.text === 'lookup';
+
+		if (isCallForm) {
+			if (firstArg && ts.isIdentifier(firstArg) && secondArg && ts.isStringLiteralLike(secondArg)) {
+				const result = { path : secondArg.text, receiver : firstArg.text };
+				return result;
+			}
+			return undefined;
+		}
 
 		if (ts.isIdentifier(expression)) {
 			if (expression.text !== 'lookup') {
@@ -522,11 +534,6 @@ export class LocalScopeWalker {
 			// lookup('A.B')
 			if (firstArg && ts.isStringLiteralLike(firstArg)) {
 				const result = { path : firstArg.text };
-				return result;
-			}
-			// lookup(source, 'A.B') — explicit-source form
-			if (firstArg && ts.isIdentifier(firstArg) && secondArg && ts.isStringLiteralLike(secondArg)) {
-				const result = { path : secondArg.text, receiver : firstArg.text };
 				return result;
 			}
 			return undefined;

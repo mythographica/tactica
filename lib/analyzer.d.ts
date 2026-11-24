@@ -473,6 +473,10 @@ export declare class MnemonicaAnalyzer {
      */
     private nextCollectionId;
     /**
+     * Check for define.call/lazy.call/lookup.call, whose first argument is this.
+     */
+    private isCallForm;
+    /**
      * Check if a node is a define() call
      */
     private isDefineCall;
@@ -507,10 +511,9 @@ export declare class MnemonicaAnalyzer {
     private processLazyCall;
     /**
      * Extract lazy() call arguments into a normalized shape.
-     * Handles named/unnamed and explicit-source forms, both as free calls
-     * and as method calls. The unnamed shapes return `name: undefined` —
-     * processLazyCall rejects them with an analyzer error (the runtime
-     * requires the name), so no type is generated for them.
+     * Handles named/unnamed free, method, and .call forms. The unnamed shapes
+     * return `name: undefined` — processLazyCall rejects them with an analyzer
+     * error (the runtime requires the name), so no type is generated for them.
      */
     private extractLazyCallArgs;
     /**
@@ -533,8 +536,7 @@ export declare class MnemonicaAnalyzer {
     private extractMnemonicaTypeName;
     /**
      * Extract the full lazy() call context: type name, parent type, and collection.
-     * Handles direct calls, property-access calls, chained calls, and the
-     * explicit-source form `lazy(source, 'TypeName', getter)`.
+     * Handles direct calls, property-access calls, chained calls, and .call forms.
      */
     private extractLazyContext;
     /**
@@ -553,15 +555,11 @@ export declare class MnemonicaAnalyzer {
     /**
      * True when a define hop sits on a chain that starts at the free
      * define() or lookup() — the value then carries the global
-     * TypeRegistry, not a registry of its own. Free when: the call is the
-     * free `define('X', …)` / `lazy('X', …)` root (an explicit-source
-     * `define(source, 'X', …)` only when its source is free); its parent
-     * type was defined on a free chain; or its receiver chain starts at the
-     * imported free `define`/`lookup` (`define('A').define('B')`,
-     * `lookup('A').define('B')`), or at a namespace/default import other
-     * than through its `.mnemonica` builder object (`ns.define('A')`,
-     * `ns.lookup('A').define('B')`). A free hop's path is recorded, so the
-     * next hop on the chain sees its parent as free.
+     * TypeRegistry, not a registry of its own. Every direct free define/lazy
+     * and every .call hop is free: core types .call with the global registry
+     * whatever this is. Method chains follow their imported free define/lookup
+     * or namespace root. A free hop's path is recorded, so the next hop on the
+     * chain sees its parent as free.
      */
     private isFreeChainHop;
     private recordBuilderCandidate;
@@ -664,7 +662,7 @@ export declare class MnemonicaAnalyzer {
      * Extract type name from define() call arguments.
      * Handles:
      *   define('TypeName', handler)
-     *   define(source, 'TypeName', handler)   // explicit-source form
+     *   define.call(this, 'TypeName', handler)
      *   define(function TypeName() {})
      *   define(() => class TypeName {})
      */
@@ -682,8 +680,7 @@ export declare class MnemonicaAnalyzer {
     private resolveConstObjectKeys;
     /**
      * Extract the full define() call context: type name, parent type, and collection.
-     * Handles direct calls, property-access calls, chained calls, and the
-     * explicit-source form `define(source, 'TypeName', handler)`.
+     * Handles direct calls, property-access calls, chained calls, and .call forms.
      */
     private extractDefineContext;
     /**
@@ -704,7 +701,7 @@ export declare class MnemonicaAnalyzer {
      * Resolve a lookup() call to a dotted type path (best effort).
      * Handles:
      *   lookup('User')
-     *   lookup(source, 'User')
+     *   lookup.call(this, 'User')
      *   App.lookup('User')
      *   collection.lookup('User.Admin')
      */

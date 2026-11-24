@@ -52,14 +52,15 @@ augmented interface instead of the global `TypeRegistry`.
 
 - **Derived types:** an exported builder value on the default collection
   (`export const App = mnemonica.define(…).define(…)`,
-  `export const Sessions = App.lookup('User').define(…)`) or an exported
-  free `define` result is not re-extracted: `registry.ts` extends its
-  `RegistryOf<typeof X>` (or uses `typeof X`), and `types.ts` reads the
-  instances back with `LookedUpInstance<TypeRegistry, 'Path'>`. The
-  builder and tactica then give the same type for the same runtime type.
-- **Extracted types:** everything else (inline or unexported `define`,
-  `@decorate`, handlers that use a generated `.tactica` type, topologica,
-  Option B) is written out in core's vocabulary: registry entries are
+  `export const Sessions = App.lookup('User').define(…)`) is not
+  re-extracted: `registry.ts` extends its `RegistryOf<typeof X>`, and
+  `types.ts` reads the instances back with
+  `LookedUpInstance<TypeRegistry, 'Path'>`. The builder and tactica then
+  give the same type for the same runtime type.
+- **Extracted types:** everything else (every direct free `define`/`lazy`,
+  every `.call` result, inline or unexported `define`, `@decorate`,
+  handlers that use a generated `.tactica` type, topologica, Option B) is
+  written out in core's vocabulary: registry entries are
   `RegistryEntry<X, 'Path', Parent, [args]>`, subtype fields
   `LookedUpConstructor<TypeRegistry, 'Path', true>`, so extracted and
   derived instances are assignable both ways.
