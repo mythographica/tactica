@@ -19,6 +19,12 @@ export type GraphReferenceResolver = (
 /**
  * TypeScript declaration file generator
  */
+interface HoistedTypeInfo {
+	text: string;
+	parameters: string[];
+	declaration?: string;
+}
+
 export class TypesGenerator {
 	private esm: boolean;
 	private outputDir: string;
@@ -29,7 +35,8 @@ export class TypesGenerator {
 		esm = false,
 		outputDir = '.tactica',
 		private referenceResolver?: GraphReferenceResolver,
-		private builderValues: BuilderValue[] = []
+		private builderValues: BuilderValue[] = [],
+		private hoistedTypes: ReadonlyMap<string, HoistedTypeInfo> = new Map()
 	) {
 		this.esm = esm;
 		this.outputDir = outputDir;
@@ -147,6 +154,15 @@ export class TypesGenerator {
 		if (mnemonicaImports.length > 0 || derived.size > 0 || needsLookedUpConstructor) {
 			lines.push('');
 		}
+		for (const [ name, hoisted ] of this.hoistedTypes) {
+			if (hoisted.declaration) {
+				lines.push(hoisted.declaration);
+			} else {
+				const parameters = hoisted.parameters.length > 0 ? `<${hoisted.parameters.join(', ')}>` : '';
+				lines.push(`export type ${name}${parameters} = ${hoisted.text};`);
+			}
+			lines.push('');
+		}
 
 		// Generate complete instance interfaces for default-collection types and
 		// for custom collections that declare a user-provided registry interface
@@ -199,7 +215,10 @@ export class TypesGenerator {
 		for (const [ propName, propInfo ] of node.properties.entries()) {
 			const optional = propInfo.optional ? '?' : '';
 			const readonly = propInfo.readonly ? 'readonly ' : '';
-			lines.push(`\t${readonly}${propName}${optional}: ${this.resolveTypeInString(propInfo.type, node)};`);
+			const rendered = propInfo.method
+				? propInfo.type
+				: `${propName}${optional}: ${this.resolveTypeInString(propInfo.type, node)}`;
+			lines.push(`\t${readonly}${rendered};`);
 		}
 
 		// Add nested constructor properties for non-leaf nodes
@@ -217,12 +236,14 @@ export class TypesGenerator {
 		// Option B keeps required markers.
 		if (node.parent) {
 			const optional = node.collectionId ? '' : '?';
-			// Add this node's own constructor as undefined
-			lines.push(`\t${node.name}${optional}: undefined;`);
+			// A same-named child constructor occupies this key already.
+			if (!node.children.has(node.name)) {
+				lines.push(`\t${node.name}${optional}: undefined;`);
+			}
 
 			// Add all siblings (other children of the same parent) as undefined
 			for (const sibling of node.parent.children.values()) {
-				if (sibling.name !== node.name && !sibling.metadataOnly) {
+				if (sibling.name !== node.name && !sibling.metadataOnly && !node.children.has(sibling.name)) {
 					lines.push(`\t${sibling.name}${optional}: undefined;`);
 				}
 			}
@@ -352,6 +373,14 @@ export class TypesGenerator {
 				}
 				lines.push(`\t${instanceTypeName},`);
 				generatedTypes.push(instanceTypeName);
+			}
+		}
+		const hoistedImports = new Set<string>();
+		for (const name of this.hoistedTypes.keys()) {
+			const [ importName ] = name.split('#');
+			if (!hoistedImports.has(importName)) {
+				hoistedImports.add(importName);
+				lines.push(`\t${importName},`);
 			}
 		}
 		lines.push(`} from '${this.importPath('./types')}';`);

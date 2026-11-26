@@ -9,14 +9,20 @@ export type GraphReferenceResolver = (simpleName: string, currentNode: TypeNode)
 /**
  * TypeScript declaration file generator
  */
+interface HoistedTypeInfo {
+    text: string;
+    parameters: string[];
+    declaration?: string;
+}
 export declare class TypesGenerator {
     private graph;
     private referenceResolver?;
     private builderValues;
+    private hoistedTypes;
     private esm;
     private outputDir;
     private resolutionErrors;
-    constructor(graph: TypeGraphImpl, esm?: boolean, outputDir?: string, referenceResolver?: GraphReferenceResolver | undefined, builderValues?: BuilderValue[]);
+    constructor(graph: TypeGraphImpl, esm?: boolean, outputDir?: string, referenceResolver?: GraphReferenceResolver | undefined, builderValues?: BuilderValue[], hoistedTypes?: ReadonlyMap<string, HoistedTypeInfo>);
     /**
      * Get import path with optional .js extension for ESM NodeNext
      */
@@ -112,3 +118,4 @@ export declare class TypesGenerator {
      */
     private resolveModulePath;
 }
+export {};

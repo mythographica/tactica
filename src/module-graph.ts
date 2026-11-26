@@ -37,7 +37,7 @@ const BUILTIN_MODULES = new Set(builtinModules);
  * classes, consts, types — not only mnemonica types), resolved with
  * `ts.resolveModuleName` driven by the program's compilerOptions (tsconfig
  * `paths`, extensionless imports, index files). This is module resolution,
- * NOT the type checker — the no-`getTypeChecker()` precedent stays intact.
+ * not a checker query.
  *
  * Usage: addFile() per source file during the definitions pass, then
  * build(definedTypesByFile) once definitions are known.

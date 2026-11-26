@@ -1,0 +1,195 @@
+{
+	"cases": [
+		{
+			"name": "Case01",
+			"lookup": "Case01",
+			"kind": "sync"
+		},
+		{
+			"name": "Case02",
+			"lookup": "Case02",
+			"kind": "sync"
+		},
+		{
+			"name": "Case03",
+			"lookup": "Case03",
+			"kind": "sync"
+		},
+		{
+			"name": "Case04",
+			"lookup": "Case04",
+			"kind": "sync"
+		},
+		{
+			"name": "Case05",
+			"lookup": "Case05",
+			"kind": "sync"
+		},
+		{
+			"name": "Case06",
+			"lookup": "Case06",
+			"kind": "sync"
+		},
+		{
+			"name": "Case07",
+			"lookup": "ImportedClass",
+			"kind": "sync"
+		},
+		{
+			"name": "Case08",
+			"lookup": "Case08",
+			"kind": "sync"
+		},
+		{
+			"name": "Case09",
+			"lookup": "Case09",
+			"kind": "async"
+		},
+		{
+			"name": "Case10",
+			"lookup": "Case10",
+			"kind": "async"
+		},
+		{
+			"name": "Case11",
+			"lookup": "Case11",
+			"kind": "async"
+		},
+		{
+			"name": "Case12",
+			"lookup": "Case12",
+			"kind": "async"
+		},
+		{
+			"name": "Case13",
+			"lookup": "Case13",
+			"kind": "async"
+		},
+		{
+			"name": "Case14",
+			"lookup": "Case14",
+			"kind": "async"
+		},
+		{
+			"name": "Case15",
+			"lookup": "Case15",
+			"kind": "async"
+		},
+		{
+			"name": "Case16",
+			"lookup": "Case16",
+			"kind": "sync"
+		},
+		{
+			"name": "Case17",
+			"lookup": "Case17",
+			"kind": "sync"
+		},
+		{
+			"name": "Case18",
+			"lookup": "Case18",
+			"kind": "async"
+		},
+		{
+			"name": "Case19",
+			"lookup": "Case19",
+			"kind": "async"
+		},
+		{
+			"name": "Case20",
+			"lookup": "Case20",
+			"kind": "async"
+		},
+		{
+			"name": "Case21",
+			"lookup": "Case21",
+			"kind": "async"
+		},
+		{
+			"name": "Case22",
+			"lookup": "Case22",
+			"kind": "sync"
+		},
+		{
+			"name": "Case23",
+			"lookup": "Case23",
+			"kind": "async"
+		},
+		{
+			"name": "Case24",
+			"lookup": "Case24",
+			"kind": "async"
+		},
+		{
+			"name": "Case25",
+			"lookup": "Case25",
+			"kind": "sync"
+		},
+		{
+			"name": "Case26",
+			"lookup": "Case26",
+			"kind": "sync"
+		},
+		{
+			"name": "Case27",
+			"lookup": "Case27",
+			"kind": "sync"
+		},
+		{
+			"name": "Case28",
+			"lookup": "Case28",
+			"kind": "async"
+		}
+	],
+	"fields": [
+		"Field01",
+		"Field02",
+		"Field03",
+		"Field04",
+		"Field05",
+		"Field06",
+		"Field07",
+		"Field08",
+		"Field09",
+		"Field10",
+		"Field11",
+		"Field12",
+		"Field13",
+		"Field14",
+		"Field15",
+		"Field16",
+		"Field17",
+		"Field18",
+		"Field19",
+		"Field20",
+		"Field21",
+		"Field22",
+		"Field23",
+		"Field24",
+		"Field25",
+		"Field26",
+		"Field27",
+		"Field28",
+		"Field29",
+		"Field30",
+		"Field31",
+		"Field32",
+		"Field33",
+		"Field34",
+		"Field35",
+		"Field36",
+		"Field37",
+		"Field38",
+		"Field39",
+		"Field40",
+		"Field41",
+		"Field42"
+	],
+	"repros": [
+		"Repro01",
+		"Repro02",
+		"Repro03",
+		"Repro04",
+		"Repro05"
+	]
+}

@@ -67,10 +67,29 @@ augmented interface instead of the global `TypeRegistry`.
 - One `export type` per discovered type, named by dotted path with `_`
   separators; nested extracted types are `ProtoFlat<Parent, Self>`, so
   ancestor fields are present on descendants by construction.
+- **Checker-light reads:** written types and named handlers go through the
+  checker; whole `define()` calls are never resolved. Only an inline
+  non-async handler with no written return type gets its inferred return
+  type read. Names require exact string literals outside closed computed-key
+  loops; parents resolve by exact defining calls and const aliases with cycle
+  guards, symbols before names. Generic constraints survive; unbounded/defaulted
+  parameters become `unknown`, and only a signature's own parameters keep
+  their names. Own-generic signatures use written text; other signatures use
+  the checker's concrete instantiated type, with `this` preserved. Unwritten
+  parameters become unknown only for inline function handlers; named
+  functions/classes and field methods keep inferred defaults, field-function
+  `any` stays `any`, and methods appear once. Exported field types are
+  imported when resolvable from the output folder, including package-root
+  re-exports. Interfaces and aliases copy written text once per declaration
+  with local names rewritten, leaving formulas unevaluated; classes use
+  checker-produced interfaces. Finite fields are never capped; actual endless
+  growth writes `unknown` plus a type/field warning. Nominal private class
+  instances cannot be made mutually assignable through generated declarations.
 - **An annotated `this` is the type:** `function (this: Shape, …)` gives
   `Shape`, and assignments beyond it add nothing (`this: any` gives
-  `any`). Only a handler without a `this` annotation is typed from its
-  body.
+  `any`). Handlers without a `this` annotation or with a generated `this`
+  are typed from their bodies. Writing `async` or an explicit return type
+  avoids return-type inference and is faster.
 - Handlers held in a const (`const h = function …; define('X', h)`) are
   followed like inline ones.
 - Looped defines over a const object's keys enter hierarchy and

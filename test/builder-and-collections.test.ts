@@ -935,7 +935,7 @@ describe('derived default registry', () => {
 		expect(registry).not.to.include('\'User.Session\': new');
 	});
 
-	it('should keep exported function and arrow-class free defines extracted', () => {
+	it('should keep exported function free defines extracted and drop arrow classes', () => {
 		const source = `
 			import { define } from 'mnemonica';
 
@@ -943,17 +943,18 @@ describe('derived default registry', () => {
 			export const Gadget = define(() => class Gadget {});
 		`;
 
-		analyzer.analyzeSource(source, 'src/free.ts');
+		const result = analyzer.analyzeSource(source, 'src/free.ts');
 		const generator = new TypesGenerator(analyzer.getGraph(), false, '.tactica', undefined, analyzer.getBuilderValues());
 		const registry = generator.generateTypeRegistry().content;
 
+		expect(result.errors).to.have.length(1);
+		expect(result.errors[ 0 ].message).to.include('Could not extract type name');
 		expect(analyzer.getBuilderValues()).to.have.length(0);
 		expect(registry).to.include('\'Widget\': RegistryEntry<Widget,');
-		expect(registry).to.include('\'Gadget\': RegistryEntry<Gadget,');
+		expect(registry).to.not.include('\'Gadget\':');
 		expect(registry).to.not.include('RegistryOf<typeof Widget>');
 		expect(registry).to.not.include('RegistryOf<typeof Gadget>');
 		expect(registry).to.not.include('\'Widget\': typeof Widget;');
-		expect(registry).to.not.include('\'Gadget\': typeof Gadget;');
 	});
 
 	it('should extract every .call value with the global registry', () => {

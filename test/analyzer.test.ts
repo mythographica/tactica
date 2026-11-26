@@ -396,8 +396,8 @@ describe('MnemonicaAnalyzer', () => {
 
 			expect(result.types.map(t => t.fullPath)).to.deep.equal([ 'Widget' ]);
 			expect(result.errors.map(error => error.message)).to.deep.equal([
-				'Could not extract type name from define() call',
-				'Could not extract type name from lazy() call',
+				'Skipping type \'Part\': parent type is unknown',
+				'Skipping type \'LazyPart\': parent type is unknown',
 			]);
 		});
 
@@ -490,6 +490,7 @@ describe('MnemonicaAnalyzer', () => {
 	describe('computed define names over const object keys', () => {
 		it('should expand a keyof helper parameter without binding or emitting the phases', () => {
 			const source = `
+				import { mnemonica } from 'mnemonica';
 				const Data = {
 					Prepare: { step: 1 },
 					Produce: { step: 2 },
@@ -510,7 +511,8 @@ describe('MnemonicaAnalyzer', () => {
 			`;
 
 			const result = analyzer.analyzeSource(source);
-			expect(result.errors).to.have.length(0);
+			expect(result.errors).to.have.length(1);
+			expect(result.errors[ 0 ].message).to.equal('Skipping type \'After\': parent type is unknown');
 			const graph = analyzer.getGraph();
 			const run = graph.findType('Run');
 			expect(run).to.exist;
@@ -538,6 +540,7 @@ describe('MnemonicaAnalyzer', () => {
 
 		it('should expand a direct guarded Object.keys loop in declaration order', () => {
 			const source = `
+				import { mnemonica } from 'mnemonica';
 				const Data = {
 					Prepare: { step: 1 },
 					Produce: { step: 2 },
@@ -579,6 +582,7 @@ describe('MnemonicaAnalyzer', () => {
 
 		it('should accept inline keyof and keep the per-key duplicate law', () => {
 			const source = `
+				import { mnemonica } from 'mnemonica';
 				const Data = {
 					Prepare: { step: 1 },
 					Produce: { step: 2 },
@@ -601,6 +605,7 @@ describe('MnemonicaAnalyzer', () => {
 
 		it('should keep warning and skipping a broad computed name', () => {
 			const source = `
+				import { mnemonica } from 'mnemonica';
 				const Run = mnemonica.define('Run', function () {});
 				const name: string = 'Prepare';
 				Run.define(name, function () {});

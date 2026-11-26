@@ -488,7 +488,7 @@ export class TopologicaAnalyzer {
 			return 'any';
 		}
 		case ts.SyntaxKind.PropertyAccessExpression:
-			// obj.prop — unresolvable without the type checker (no-getTypeChecker precedent)
+			// obj.prop — kept as any by the directory analyzer
 			return 'any';
 		case ts.SyntaxKind.CallExpression: {
 			const callExpr = node as ts.CallExpression;

@@ -8,8 +8,7 @@ import {
 
 /**
  * Compile-time view over the analyzer's definitions, used to attach mnemonica
- * type paths to variables. Name-based heuristics only — the no-getTypeChecker()
- * precedent stays.
+ * type paths to variables. Name-based heuristics, independent of checker-light reads.
  */
 export interface ScopeTypeResolver {
 	/** Resolve a bare constructor/type name to a mnemonica fullPath (undefined when unknown or ambiguous) */

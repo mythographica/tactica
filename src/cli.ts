@@ -495,6 +495,7 @@ function run (options: CLIOptions): number {
 	const [ outputDirPath, conventionalOutputDir ] = outputDirs;
 	// a handler importing from either dir names its own generated type
 	analyzer.setGeneratedOutputDirs(outputDirs);
+	analyzer.setEsmMode(!!options.esm);
 
 	// Collect source files to analyze
 	const sourceFiles: ts.SourceFile[] = [];
@@ -641,7 +642,8 @@ function run (options: CLIOptions): number {
 		options.esm,
 		options.outputDir,
 		referenceResolver,
-		analyzer.getBuilderValues()
+		analyzer.getBuilderValues(),
+		analyzer.getHoistedTypes()
 	);
 
 	// Generate everything into memory FIRST — the hard-fail law below may
@@ -741,7 +743,7 @@ export * from './registry${options.esm ? '.js' : ''}';
 					continue;
 				}
 				if (found) {
-					// Ambiguous name — no type checker, so refuse to guess
+					// Ambiguous name — refuse to guess
 					return undefined;
 				}
 				found = fullPath;

@@ -13,7 +13,7 @@ import { CreationGraph, ModuleGraph, ScopeAnalysis, UsageInfo } from './types';
  * construction), so traversal is cycle-guarded DFS, and every anchor records
  * which constructor expression was actually used.
  *
- * Deliberate approximations (no getTypeChecker(), name-based only):
+ * Deliberate approximations (name-based only):
  * - Namespace imports (`import * as ns`): when the namespace's source module
  *   exposes the holder's export, ANY reference to the alias counts as a
  *   caller reference.

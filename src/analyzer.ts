@@ -14,6 +14,9 @@ import {
 import {
 	InstrumentationVocabulary, TacticaPlugin, mergeTacticaPlugins
 } from './plugins';
+import {
+	CheckerReader, type HoistedTypeInfo
+} from './checker';
 
 interface CollectionInfo {
 	variableName: string;
@@ -174,7 +177,7 @@ export class MnemonicaAnalyzer {
 	// so entries stay valid after resetUsages().
 	private edsScopeByNode = new Map<ts.Node, string>();
 	// Same-file function bindings (`fileName#name` -> function node) for
-	// resolving wrap(fn) arguments syntactically — the checker stays unused
+	// resolving wrap(fn) arguments syntactically — independent of checker-light reads
 	private functionBindings = new Map<string, ts.FunctionLikeDeclaration>();
 	// Constructor values by declaring file and exported/local name. Resolution
 	// uses the same import and re-export wiring as referenced-type declarations.
@@ -224,7 +227,7 @@ export class MnemonicaAnalyzer {
 	// Track custom collection metadata for Option B registry emission
 	private collectionInfo = new Map<string, CollectionInfo>();
 	private collectionCounter = 0;
-	// Instrumentation collection (syntactic only — no type checker):
+	// Instrumentation collection (syntactic only):
 	// every named class declaration by simple name, for resolving
 	// registration sites to declaration locations (best effort, last wins)
 	private instrumentationClassDecls = new Map<string, InstrumentationClassDecl>();
@@ -316,12 +319,18 @@ export class MnemonicaAnalyzer {
 	// AST node so it can actually be cleared. (Chained calls visit the same
 	// node twice within one pass; the in-pass dedup below stays.)
 	private processedCalls = new Set<ts.CallExpression>();
+	// The exact define()/lazy() call that created each graph node. Parent
+	// resolution uses this identity, never a same-named type elsewhere.
+	private typeByDefineCall = new Map<ts.CallExpression, TypeNode>();
+	private checkerReader?: CheckerReader;
 
 	constructor (program?: ts.Program, plugins: TacticaPlugin[] = []) {
 		// Compiler options drive ts.resolveModuleName for import-aware
-		// referenced-type resolution (tsconfig `paths`, extensionless
-		// imports); the type checker itself stays unused.
+		// referenced-type resolution (tsconfig `paths`, extensionless imports).
 		this.referencedTypeCompilerOptions = program?.getCompilerOptions() ?? {};
+		if (program) {
+			this.checkerReader = new CheckerReader(program, nodePath.resolve('.tactica'));
+		}
 		this.instrumentationVocabulary = mergeTacticaPlugins(plugins);
 	}
 
@@ -332,7 +341,12 @@ export class MnemonicaAnalyzer {
 	 */
 	setGeneratedOutputDirs (dirs: string[]): void {
 		this.generatedOutputDirs = dirs.map(dir => nodePath.resolve(dir));
+		this.checkerReader?.setOutputDir(this.generatedOutputDirs[ 0 ] ?? '.tactica');
 		this.generatedSpecifierCache.clear();
+	}
+
+	setEsmMode (esm: boolean): void {
+		this.checkerReader?.setEsmMode(esm);
 	}
 
 	/**
@@ -398,6 +412,11 @@ export class MnemonicaAnalyzer {
 	 */
 	getGraph (): TypeGraphImpl {
 		return this.graph;
+	}
+
+	getHoistedTypes (): ReadonlyMap<string, HoistedTypeInfo> {
+		const result = this.checkerReader?.getHoistedTypes() ?? new Map<string, HoistedTypeInfo>();
+		return result;
 	}
 
 	getBuilderValues (): BuilderValue[] {
@@ -627,7 +646,7 @@ export class MnemonicaAnalyzer {
 		this.collectFlow(node, sourceFile);
 
 		// Check for framework instrumentation points (vocabulary supplied
-		// by plugins; syntactic only — no type checker)
+		// by plugins; syntactic only)
 		this.collectInstrumentation(node, sourceFile);
 
 		// Collect referenced-type declarations (aliases, classes, interfaces)
@@ -638,7 +657,7 @@ export class MnemonicaAnalyzer {
 		this.trackReferencedTypeConstArray(node);
 
 		// Track same-file function bindings so EDS can resolve wrap(fn)
-		// arguments without the type checker (best effort, last wins)
+		// arguments syntactically (best effort, last wins)
 		if (ts.isFunctionDeclaration(node) && node.name) {
 			const key = `${sourceFile.fileName}#${node.name.text}`;
 			this.functionBindings.set(key, node);
@@ -1182,7 +1201,7 @@ export class MnemonicaAnalyzer {
 	/**
 	 * Resolve a module specifier from a containing file with the program's
 	 * compilerOptions (tsconfig `paths`, extensionless imports, index files).
-	 * Module resolution only — the no-getTypeChecker() precedent stays.
+	 * Module resolution only — independent of checker-light handler reads.
 	 */
 	private resolveReferencedTypeModule (specifier: string, containingFile: string):
 		ReferencedTypeResolution | undefined {
@@ -2444,9 +2463,16 @@ export class MnemonicaAnalyzer {
 		* Extract config options from define() call
 		*/
 	private extractConfig (call: ts.CallExpression): { strictChain?: boolean; blockErrors?: boolean } {
-		// define('Name', handler, config) / define.call(this, 'Name', handler, config)
-		const configArg = this.isCallForm(call, 'define') ? call.arguments[ 3 ] : call.arguments[ 2 ];
-		if (!configArg || !ts.isObjectLiteralExpression(configArg)) {
+		// Config is the last argument in every define()/define.call() form.
+		const configArg = call.arguments[ call.arguments.length - 1 ];
+		if (!configArg) {
+			return {};
+		}
+		if (configArg.kind === ts.SyntaxKind.TrueKeyword || configArg.kind === ts.SyntaxKind.FalseKeyword) {
+			const booleanConfig = { strictChain : configArg.kind === ts.SyntaxKind.TrueKeyword };
+			return booleanConfig;
+		}
+		if (!ts.isObjectLiteralExpression(configArg)) {
 			return {};
 		}
 
@@ -2524,6 +2550,42 @@ export class MnemonicaAnalyzer {
 		this.processDefineContext(call, sourceFile, defineContext, false);
 	}
 
+	private applyCheckerRead (
+		call: ts.CallExpression,
+		node: TypeNode,
+		constructorExpr: ConstructorHandler | undefined
+	): boolean {
+		if (!this.checkerReader || !constructorExpr) {
+			return false;
+		}
+		this.checkerReader.reserveTypeName(node.fullPath);
+		const read = this.checkerReader.readHandler(constructorExpr);
+		if (!read) {
+			return false;
+		}
+		const sourceFile = call.getSourceFile();
+		const { line, character } = ts.getLineAndCharacterOfPosition(sourceFile, call.getStart(sourceFile));
+		for (const warning of read.warnings) {
+			this.errors.push({
+				message : warning,
+				file    : sourceFile.fileName,
+				line    : line + 1,
+				column  : character + 1,
+			});
+		}
+		const ownGenerated = this.hasGeneratedTypeReference(constructorExpr) ||
+			this.hasSelfTypeAnnotation(constructorExpr, node.fullPath);
+		if (read.useBodyReader || ownGenerated) {
+			node.properties = this.extractProperties(call);
+		} else {
+			node.properties = read.properties;
+		}
+		node.constructorParams = read.constructorParams;
+		node.isAsync = read.isAsync;
+		node.instanceTypeOverride = read.useBodyReader || ownGenerated ? undefined : read.instanceTypeOverride;
+		return true;
+	}
+
 	private processDefineContext (
 		call: ts.CallExpression,
 		sourceFile: ts.SourceFile,
@@ -2531,6 +2593,7 @@ export class MnemonicaAnalyzer {
 			typeName?: string;
 			parentType?: TypeNode;
 			collectionId?: string;
+			parentUnknown?: boolean;
 		},
 		metadataOnly: boolean
 	): void {
@@ -2561,6 +2624,15 @@ export class MnemonicaAnalyzer {
 		}
 
 		const { typeName } = defineContext;
+		if (defineContext.parentUnknown) {
+			this.errors.push({
+				message : `Skipping type '${typeName}': parent type is unknown`,
+				file    : sourceFile.fileName,
+				line    : line + 1,
+				column  : character + 1,
+			});
+			return;
+		}
 
 		// Determine parent type and collection based on the call source.
 		const parentNode = defineContext.parentType;
@@ -2589,24 +2661,21 @@ export class MnemonicaAnalyzer {
 			`${sourceFile.fileName}:${line + 1}:${character + 1}`
 		);
 
-		// Extract properties from constructor function — the new node anchors
-		// relative-first graph reference resolution while its own signature
-		// is being read
+		// Read the handler through the light checker when possible; the body
+		// reader remains the fallback and handles unannotated/generated this.
+		const constructorExpr = this.extractConstructorExpression(call);
 		const previousAnchor = this.currentGraphAnchor;
 		this.currentGraphAnchor = node;
 		try {
-			node.properties = this.extractProperties(call);
-
-			// Extract constructor parameters for TypeRegistry signature
-			node.constructorParams = this.extractConstructorParams(call);
+			if (!this.applyCheckerRead(call, node, constructorExpr)) {
+				node.properties = this.extractProperties(call);
+				node.constructorParams = this.extractConstructorParams(call);
+				node.instanceTypeOverride = this.hasAnyThisAnnotation(constructorExpr) ? 'any' : undefined;
+				node.isAsync = this.isAsyncConstructHandler(constructorExpr);
+			}
 		} finally {
 			this.currentGraphAnchor = previousAnchor;
 		}
-
-		const constructorExpr = this.extractConstructorExpression(call);
-		node.instanceTypeOverride = this.hasAnyThisAnnotation(constructorExpr) ? 'any' : undefined;
-		// Async constructor detection (async modifier, syntactic only)
-		node.isAsync = this.isAsyncConstructHandler(this.extractConstructorExpression(call));
 
 		// Add to graph
 		if (parentNode) {
@@ -2626,6 +2695,7 @@ export class MnemonicaAnalyzer {
 		};
 		this.definitions.set(node.fullPath, definition);
 		if (!metadataOnly) {
+			this.typeByDefineCall.set(call, node);
 			this.edsScopeByNode.set(call, node.fullPath);
 
 			// Track variable assignment: const User = define('UserEntity', ...) -> map "User" to "UserEntity"
@@ -2690,6 +2760,15 @@ export class MnemonicaAnalyzer {
 		}
 
 		const { typeName } = lazyContext;
+		if (lazyContext.parentUnknown) {
+			this.errors.push({
+				message : `Skipping type '${typeName}': parent type is unknown`,
+				file    : sourceFile.fileName,
+				line    : line + 1,
+				column  : character + 1,
+			});
+			return;
+		}
 
 		// Determine parent type and collection based on the call source.
 		const parentNode = lazyContext.parentType;
@@ -2715,23 +2794,20 @@ export class MnemonicaAnalyzer {
 			`${sourceFile.fileName}:${line + 1}:${character + 1}`
 		);
 
-		// Extract properties from the constructor returned by the lazy getter
-		// — the new node anchors relative-first graph reference resolution
+		// Read the lazy constructor through the light checker when possible.
+		const constructorExpr = this.extractConstructorExpression(call);
 		const previousAnchor = this.currentGraphAnchor;
 		this.currentGraphAnchor = node;
 		try {
-			node.properties = this.extractProperties(call);
-
-			// Extract constructor parameters for TypeRegistry signature
-			node.constructorParams = this.extractConstructorParams(call);
+			if (!this.applyCheckerRead(call, node, constructorExpr)) {
+				node.properties = this.extractProperties(call);
+				node.constructorParams = this.extractConstructorParams(call);
+				node.instanceTypeOverride = this.hasAnyThisAnnotation(constructorExpr) ? 'any' : undefined;
+				node.isAsync = this.isAsyncConstructHandler(constructorExpr);
+			}
 		} finally {
 			this.currentGraphAnchor = previousAnchor;
 		}
-
-		const constructorExpr = this.extractConstructorExpression(call);
-		node.instanceTypeOverride = this.hasAnyThisAnnotation(constructorExpr) ? 'any' : undefined;
-		// Async constructor detection (async modifier, syntactic only)
-		node.isAsync = this.isAsyncConstructHandler(this.extractConstructorExpression(call));
 
 		// Add to graph
 		if (parentNode) {
@@ -2750,6 +2826,7 @@ export class MnemonicaAnalyzer {
 			blockErrors : config.blockErrors ?? false,
 		};
 		this.definitions.set(node.fullPath, definition);
+		this.typeByDefineCall.set(call, node);
 		this.edsScopeByNode.set(call, node.fullPath);
 
 		// Track variable assignment: const LazyType = lazy('LazyType', ...) -> map "LazyType" -> "LazyType"
@@ -2807,17 +2884,12 @@ export class MnemonicaAnalyzer {
 
 		const [ firstArg ] = args;
 
-		// A computed this cannot be resolved to a collection or type.
-		if (isCallForm && !ts.isIdentifier(firstArg)) {
-			return undefined;
-		}
-
 		// lazy.call(this, 'Name', getter, config?)
 		// or lazy.call(this, getter, config?)
-		if (isCallForm && args.length >= 2 && ts.isIdentifier(firstArg)) {
+		if (isCallForm && args.length >= 2) {
 			const [ , secondArg ] = args;
 			if (ts.isStringLiteral(secondArg)) {
-				// lazy.call(this, 'Name', getter, config?)
+				// The literal name remains known even when this is computed.
 				if (args.length < 3) {
 					return undefined;
 				}
@@ -2827,6 +2899,10 @@ export class MnemonicaAnalyzer {
 					getter : args[ 2 ],
 					config : args[ 3 ],
 				};
+			}
+			// A computed this cannot be resolved to a collection or type.
+			if (!ts.isIdentifier(firstArg)) {
+				return undefined;
 			}
 			// lazy.call(this, getter, config?)
 			return {
@@ -2909,29 +2985,6 @@ export class MnemonicaAnalyzer {
 	}
 
 	/**
-	 * Extract the type name from either a define() or lazy() call.
-	 */
-	private extractMnemonicaTypeName (call: ts.CallExpression): string | undefined {
-		if (this.isDefineCall(call)) {
-			return this.extractTypeName(call);
-		}
-		if (this.isLazyCall(call)) {
-			const args = this.extractLazyCallArgs(call);
-			if (!args) {
-				return undefined;
-			}
-			if (args.name) {
-				return args.name;
-			}
-			const constructorExpr = this.unwrapLazyGetter(args.getter);
-			if (constructorExpr) {
-				return this.extractConstructorName(constructorExpr);
-			}
-		}
-		return undefined;
-	}
-
-	/**
 	 * Extract the full lazy() call context: type name, parent type, and collection.
 	 * Handles direct calls, property-access calls, chained calls, and .call forms.
 	 */
@@ -2939,10 +2992,11 @@ export class MnemonicaAnalyzer {
 		typeName?: string;
 		parentType?: TypeNode;
 		collectionId?: string;
+		parentUnknown?: boolean;
 	} {
 		const args = this.extractLazyCallArgs(call);
 		if (!args) {
-			return {};
+			return { parentUnknown : true };
 		}
 
 		let typeName: string | undefined = args.name;
@@ -2953,20 +3007,27 @@ export class MnemonicaAnalyzer {
 			}
 		}
 		if (!typeName) {
-			return {};
+			return { typeName, parentUnknown : true };
 		}
 
 		const { expression } = call;
 
 		// Direct call: lazy('TypeName', ...) or lazy.call(this, 'TypeName', getter)
 		if (this.isCallForm(call, 'lazy') || (ts.isIdentifier(expression) && expression.text === 'lazy')) {
-			if (args.source && ts.isIdentifier(args.source)) {
-				const sourceContext = this.resolveDefineSource(args.source.text);
-				return {
-					typeName,
-					parentType   : sourceContext.parentType,
-					collectionId : sourceContext.collectionId,
-				};
+			if (args.source) {
+				if (ts.isIdentifier(args.source)) {
+					const sourceName = args.source.text;
+					const sourceContext = this.resolveDefineSource(sourceName);
+					if (sourceContext.parentType || sourceContext.collectionId ||
+						this.moduleObjectVariables.has(sourceName)) {
+						return {
+							typeName,
+							parentType   : sourceContext.parentType,
+							collectionId : sourceContext.collectionId,
+						};
+					}
+				}
+				return { typeName, parentUnknown : true };
 			}
 			// Plain root lazy in default collection
 			return { typeName };
@@ -2977,47 +3038,56 @@ export class MnemonicaAnalyzer {
 			const obj = expression.expression;
 
 			if (ts.isIdentifier(obj)) {
-				const sourceContext = this.resolveDefineSource(obj.text);
-				return {
-					typeName,
-					parentType   : sourceContext.parentType,
-					collectionId : sourceContext.collectionId,
-				};
+				const sourceContext = this.resolveDefineExpression(obj);
+				if (sourceContext.parentType || sourceContext.collectionId ||
+					this.moduleObjectVariables.has(obj.text)) {
+					return {
+						typeName,
+						parentType   : sourceContext.parentType,
+						collectionId : sourceContext.collectionId,
+					};
+				}
+				return { typeName, parentUnknown : true };
 			}
 
 			if (ts.isPropertyAccessExpression(obj)) {
 				// Nested access: instance.Type.lazy - try to resolve
 				const chain = this.getPropertyChain(obj);
+				const nestedContext = this.resolveDefineExpression(obj);
+				if (nestedContext.parentType || nestedContext.collectionId) {
+					return {
+						typeName,
+						parentType   : nestedContext.parentType,
+						collectionId : nestedContext.collectionId,
+					};
+				}
+				if (chain.length === 2 && chain[ 1 ] === 'mnemonica' && this.moduleNamespaceVariables.has(chain[ 0 ])) {
+					return { typeName };
+				}
 				if (chain.length > 0) {
 					const parentNode = this.graph.findType(chain.join('.'));
-					return { typeName, parentType : parentNode };
+					if (parentNode) {
+						return { typeName, parentType : parentNode };
+					}
 				}
+				return { typeName, parentUnknown : true };
 			}
 
 			if (ts.isCallExpression(obj)) {
-				// Determine the collection context from the root of the chain so that
-				// custom-collection types do not get confused with default-collection types.
-				const rootId = this.getRootIdentifier(obj.expression);
-				const expectedCollectionId = rootId
-					? this.resolveDefineSource(rootId.text).collectionId
-					: undefined;
-
 				// Chained call: define('A').lazy('B') or lazy('A').lazy('B')
 				if (this.isDefineCall(obj)) {
 					this.processDefineCall(obj, sourceFile);
-					const parentTypeName = this.extractMnemonicaTypeName(obj);
-					if (parentTypeName) {
-						const parentNode = this.findParentTypeByName(parentTypeName, expectedCollectionId);
-						return { typeName, parentType : parentNode, collectionId : parentNode?.collectionId };
+					const parentNode = this.typeByDefineCall.get(obj);
+					if (parentNode) {
+						return { typeName, parentType : parentNode, collectionId : parentNode.collectionId };
 					}
 				}
 
 				if (this.isLazyCall(obj)) {
 					this.processLazyCall(obj, sourceFile);
-					const parentTypeName = this.extractMnemonicaTypeName(obj);
-					if (parentTypeName) {
-						const parentNode = this.findParentTypeByName(parentTypeName, expectedCollectionId);
-						return { typeName, parentType : parentNode, collectionId : parentNode?.collectionId };
+					const parentNode = this.typeByDefineCall.get(obj);
+					if (parentNode) {
+						return { typeName, parentType : parentNode, collectionId : parentNode.collectionId };
 					}
 				}
 
@@ -3032,9 +3102,17 @@ export class MnemonicaAnalyzer {
 					}
 				}
 			}
+			const originContext = this.resolveDefineExpression(obj);
+			if (originContext.parentType || originContext.collectionId) {
+				return {
+					typeName,
+					parentType   : originContext.parentType,
+					collectionId : originContext.collectionId,
+				};
+			}
 		}
 
-		return { typeName };
+		return { typeName, parentUnknown : true };
 	}
 
 	/**
@@ -3042,7 +3120,14 @@ export class MnemonicaAnalyzer {
 	 */
 	private extractLazyConfig (call: ts.CallExpression): { strictChain?: boolean; blockErrors?: boolean } {
 		const args = this.extractLazyCallArgs(call);
-		if (!args || !args.config || !ts.isObjectLiteralExpression(args.config)) {
+		if (!args?.config) {
+			return {};
+		}
+		if (args.config.kind === ts.SyntaxKind.TrueKeyword || args.config.kind === ts.SyntaxKind.FalseKeyword) {
+			const booleanConfig = { strictChain : args.config.kind === ts.SyntaxKind.TrueKeyword };
+			return booleanConfig;
+		}
+		if (!ts.isObjectLiteralExpression(args.config)) {
 			return {};
 		}
 
@@ -3761,7 +3846,7 @@ export class MnemonicaAnalyzer {
 	 *   define('TypeName', handler)
 	 *   define.call(this, 'TypeName', handler)
 	 *   define(function TypeName() {})
-	 *   define(() => class TypeName {})
+	 *   define(class TypeName {})
 	 */
 	private extractTypeName (call: ts.CallExpression): string | undefined {
 		const args = call.arguments;
@@ -3773,8 +3858,7 @@ export class MnemonicaAnalyzer {
 		const [ firstArg ] = args;
 
 		// define.call(this, 'TypeName', handler)
-		if (this.isCallForm(call, 'define') && args.length >= 2 &&
-			ts.isIdentifier(firstArg) && ts.isStringLiteral(args[ 1 ])) {
+		if (this.isCallForm(call, 'define') && args.length >= 2 && ts.isStringLiteral(args[ 1 ])) {
 			return args[ 1 ].text;
 		}
 
@@ -3783,17 +3867,21 @@ export class MnemonicaAnalyzer {
 			return firstArg.text;
 		}
 
-		// Function with name: define(function TypeName() {})
-		if (ts.isFunctionExpression(firstArg) && firstArg.name) {
-			return firstArg.name.text;
+		if (this.checkerReader) {
+			const nameFromType = this.checkerReader.nameFromType(firstArg);
+			if (nameFromType === null) {
+				return undefined;
+			}
+			if (nameFromType !== undefined) {
+				return nameFromType;
+			}
+			const handlerName = this.checkerReader.handlerName(firstArg);
+			return handlerName;
 		}
 
-		// Arrow function returning class: define(() => class TypeName {})
-		if (ts.isArrowFunction(firstArg)) {
-			const { body } = firstArg;
-			if (ts.isClassExpression(body) && body.name) {
-				return body.name.text;
-			}
+		// Function or class with a name
+		if ((ts.isFunctionExpression(firstArg) || ts.isClassExpression(firstArg)) && firstArg.name) {
+			return firstArg.name.text;
 		}
 
 		return undefined;
@@ -3924,10 +4012,11 @@ export class MnemonicaAnalyzer {
 		typeName?: string;
 		parentType?: TypeNode;
 		collectionId?: string;
+		parentUnknown?: boolean;
 	} {
 		const typeName = typeNameOverride ?? this.extractTypeName(call);
 		if (!typeName) {
-			return {};
+			return { typeName, parentUnknown : true };
 		}
 
 		const { expression } = call;
@@ -3937,13 +4026,16 @@ export class MnemonicaAnalyzer {
 			if (call.arguments.length >= 2 && ts.isIdentifier(call.arguments[ 0 ])) {
 				const sourceName = call.arguments[ 0 ].text;
 				const sourceContext = this.resolveDefineSource(sourceName);
-				return {
-					typeName,
-					parentType   : sourceContext.parentType,
-					collectionId : sourceContext.collectionId,
-				};
+				if (sourceContext.parentType || sourceContext.collectionId ||
+					this.moduleObjectVariables.has(sourceName)) {
+					return {
+						typeName,
+						parentType   : sourceContext.parentType,
+						collectionId : sourceContext.collectionId,
+					};
+				}
 			}
-			return { typeName };
+			return { typeName, parentUnknown : true };
 		}
 
 		// Plain root define in default collection
@@ -3956,49 +4048,57 @@ export class MnemonicaAnalyzer {
 			const obj = expression.expression;
 
 			if (ts.isIdentifier(obj)) {
-				const sourceContext = this.resolveDefineSource(obj.text);
-				return {
-					typeName,
-					parentType   : sourceContext.parentType,
-					collectionId : sourceContext.collectionId,
-				};
+				const sourceContext = this.resolveDefineExpression(obj);
+				if (sourceContext.parentType || sourceContext.collectionId ||
+					this.moduleObjectVariables.has(obj.text)) {
+					return {
+						typeName,
+						parentType   : sourceContext.parentType,
+						collectionId : sourceContext.collectionId,
+					};
+				}
+				return { typeName, parentUnknown : true };
 			}
 
 			if (ts.isPropertyAccessExpression(obj)) {
 				// Nested access: instance.Type.define - try to resolve
 				const chain = this.getPropertyChain(obj);
+				const nestedContext = this.resolveDefineExpression(obj);
+				if (nestedContext.parentType || nestedContext.collectionId) {
+					return {
+						typeName,
+						parentType   : nestedContext.parentType,
+						collectionId : nestedContext.collectionId,
+					};
+				}
+				if (chain.length === 2 && chain[ 1 ] === 'mnemonica' && this.moduleNamespaceVariables.has(chain[ 0 ])) {
+					return { typeName };
+				}
 				if (chain.length > 0) {
 					const parentNode = this.graph.findType(chain.join('.'));
-					return { typeName, parentType : parentNode };
+					if (parentNode) {
+						return { typeName, parentType : parentNode };
+					}
 				}
+				return { typeName, parentUnknown : true };
 			}
 
 			if (ts.isCallExpression(obj)) {
-				// Determine the collection context from the root of the chain so that
-				// custom-collection types do not get confused with default-collection types.
-				const rootId = this.getRootIdentifier(obj.expression);
-				const expectedCollectionId = rootId
-					? this.resolveDefineSource(rootId.text).collectionId
-					: undefined;
-
 				// Chained call: define('A').define('B') or mnemonica.define('A').define('B')
 				if (this.isDefineCall(obj)) {
 					this.processDefineCall(obj, call.getSourceFile());
-					const parentTypeName = this.extractTypeName(obj);
-					if (parentTypeName) {
-						const parentNode = this.findParentTypeByName(parentTypeName, expectedCollectionId);
-						// Inherit collection from the parent type (if any)
-						return { typeName, parentType : parentNode, collectionId : parentNode?.collectionId };
+					const parentNode = this.typeByDefineCall.get(obj);
+					if (parentNode) {
+						return { typeName, parentType : parentNode, collectionId : parentNode.collectionId };
 					}
 				}
 
 				// Chained lazy call: lazy('A').define('B') or Type.lazy('A').define('B')
 				if (this.isLazyCall(obj)) {
 					this.processLazyCall(obj, call.getSourceFile());
-					const parentTypeName = this.extractMnemonicaTypeName(obj);
-					if (parentTypeName) {
-						const parentNode = this.findParentTypeByName(parentTypeName, expectedCollectionId);
-						return { typeName, parentType : parentNode, collectionId : parentNode?.collectionId };
+					const parentNode = this.typeByDefineCall.get(obj);
+					if (parentNode) {
+						return { typeName, parentType : parentNode, collectionId : parentNode.collectionId };
 					}
 				}
 
@@ -4013,9 +4113,17 @@ export class MnemonicaAnalyzer {
 					}
 				}
 			}
+			const originContext = this.resolveDefineExpression(obj);
+			if (originContext.parentType || originContext.collectionId) {
+				return {
+					typeName,
+					parentType   : originContext.parentType,
+					collectionId : originContext.collectionId,
+				};
+			}
 		}
 
-		return { typeName };
+		return { typeName, parentUnknown : true };
 	}
 
 	/**
@@ -4024,6 +4132,32 @@ export class MnemonicaAnalyzer {
 	 */
 	private prefixCollectionPath (path: string, collectionId: string): string {
 		return `${collectionId}::${path}`;
+	}
+
+	private resolveDefineExpression (expression: ts.Expression): {
+		parentType?: TypeNode;
+		collectionId?: string;
+	} {
+		const origin = this.checkerReader?.defineCallOf(expression);
+		if (origin) {
+			if (this.isDefineCall(origin) || this.isLazyCall(origin)) {
+				const parentNode = this.typeByDefineCall.get(origin);
+				return { parentType : parentNode, collectionId : parentNode?.collectionId };
+			} else if (this.isLookupCall(origin)) {
+				const lookedUpPath = this.resolveLookupPath(origin);
+				if (lookedUpPath) {
+					const parentNode = this.graph.findType(lookedUpPath);
+					return { parentType : parentNode, collectionId : parentNode?.collectionId };
+				}
+			}
+		}
+		if (ts.isIdentifier(expression)) {
+			const direct = this.resolveDefineSource(expression.text);
+			if (direct.parentType || direct.collectionId) {
+				return direct;
+			}
+		}
+		return {};
 	}
 
 	/**
@@ -7251,8 +7385,8 @@ export class MnemonicaAnalyzer {
 	 * Collect framework instrumentation points. Purely syntactic: heritage
 	 * clauses, decorator application sites, provider-token object literals
 	 * and consumer.apply().forRoutes() wiring. The vocabulary comes from
-	 * plugins; identifier text is matched as-is — no import resolution,
-	 * the type checker stays unused.
+	 * plugins; identifier text is matched as-is — no import resolution
+	 * and no checker query.
 	 */
 	private collectInstrumentation (node: ts.Node, sourceFile: ts.SourceFile): void {
 		if (ts.isClassDeclaration(node) && node.name) {

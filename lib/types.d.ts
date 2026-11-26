@@ -17,6 +17,8 @@ export interface PropertyInfo {
     optional: boolean;
     /** True if this is a getter property (readonly) */
     readonly?: boolean;
+    /** True when type already carries method syntax, not a property value */
+    method?: boolean;
 }
 /** Constructor parameter info for TypeRegistry signatures */
 export interface ConstructorParamInfo {

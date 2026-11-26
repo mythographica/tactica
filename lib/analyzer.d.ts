@@ -2,6 +2,7 @@ import * as ts from 'typescript';
 import { AnalyzeResult, DefinitionInfo, UsageInfo, EDSInfo, FlowInfo, InstrumentationPoint, ResolutionError, CollectionManifestEntry, BuilderValue } from './types';
 import { TypeGraphImpl } from './graph';
 import { TacticaPlugin } from './plugins';
+import { type HoistedTypeInfo } from './checker';
 /**
  * AST Analyzer for finding Mnemonica define() and decorate() calls
  *
@@ -59,6 +60,8 @@ export declare class MnemonicaAnalyzer {
     private fileGraphBindings;
     private currentGraphAnchor;
     private processedCalls;
+    private typeByDefineCall;
+    private checkerReader?;
     constructor(program?: ts.Program, plugins?: TacticaPlugin[]);
     /**
      * Directories holding the generated output. Imports resolving into them
@@ -66,6 +69,7 @@ export declare class MnemonicaAnalyzer {
      * path, a tsconfig `paths` alias, a custom --output name).
      */
     setGeneratedOutputDirs(dirs: string[]): void;
+    setEsmMode(esm: boolean): void;
     /**
      * Reset usage-related state for a fresh pass.
      * Call before the usage-collection pass to avoid duplicates from definition pass.
@@ -83,6 +87,7 @@ export declare class MnemonicaAnalyzer {
      * Get the type graph
      */
     getGraph(): TypeGraphImpl;
+    getHoistedTypes(): ReadonlyMap<string, HoistedTypeInfo>;
     getBuilderValues(): BuilderValue[];
     /**
      * Get collected definitions
@@ -224,7 +229,7 @@ export declare class MnemonicaAnalyzer {
     /**
      * Resolve a module specifier from a containing file with the program's
      * compilerOptions (tsconfig `paths`, extensionless imports, index files).
-     * Module resolution only — the no-getTypeChecker() precedent stays.
+     * Module resolution only — independent of checker-light handler reads.
      */
     private resolveReferencedTypeModule;
     /**
@@ -504,6 +509,7 @@ export declare class MnemonicaAnalyzer {
      * Process a define() call
      */
     private processDefineCall;
+    private applyCheckerRead;
     private processDefineContext;
     /**
      * Process a lazy() call
@@ -530,10 +536,6 @@ export declare class MnemonicaAnalyzer {
      * or named function expression.
      */
     private extractConstructorName;
-    /**
-     * Extract the type name from either a define() or lazy() call.
-     */
-    private extractMnemonicaTypeName;
     /**
      * Extract the full lazy() call context: type name, parent type, and collection.
      * Handles direct calls, property-access calls, chained calls, and .call forms.
@@ -664,7 +666,7 @@ export declare class MnemonicaAnalyzer {
      *   define('TypeName', handler)
      *   define.call(this, 'TypeName', handler)
      *   define(function TypeName() {})
-     *   define(() => class TypeName {})
+     *   define(class TypeName {})
      */
     private extractTypeName;
     /**
@@ -688,6 +690,7 @@ export declare class MnemonicaAnalyzer {
      * types do not collide with default-collection types in the graph.
      */
     private prefixCollectionPath;
+    private resolveDefineExpression;
     /**
      * Resolve a define() source identifier to either a parent type, a collection,
      * or the default (module object) collection.
@@ -1101,8 +1104,8 @@ export declare class MnemonicaAnalyzer {
      * Collect framework instrumentation points. Purely syntactic: heritage
      * clauses, decorator application sites, provider-token object literals
      * and consumer.apply().forRoutes() wiring. The vocabulary comes from
-     * plugins; identifier text is matched as-is — no import resolution,
-     * the type checker stays unused.
+     * plugins; identifier text is matched as-is — no import resolution
+     * and no checker query.
      */
     private collectInstrumentation;
     /**
