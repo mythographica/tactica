@@ -509,4 +509,99 @@ describe('checker edge cases', function () {
 		expect(result.types).to.include('on: 0');
 		expect(result.diagnostics, result.diagnostics.map(item => ts.flattenDiagnosticMessageText(item.messageText, '\n')).join('\n')).to.have.length(0);
 	});
+
+	it('prints generic signatures through the checker when their text names an outer scope', () => {
+		const result = makeProject({
+			'src/m.ts' : `${A}function mk<T> (v: T) { return { map<R> (f: (x: T) => R): R { return f(v); } }; }\nconst api = mk(5);\nconst cfg = { a : 1, b : 'x' };\ninterface Holder { get: <K extends keyof typeof cfg>(k: K) => void }\ndefine('Widget', function (this: { f: typeof api; h: Holder }) { void this; });\nexport type Written = { f: typeof api; h: Holder };`,
+			'check.ts' : 'import type { Widget } from \'./.tactica/types\';\nimport type { Written } from \'./src/m\';\ntype Mutual<A, B> = [A] extends [B] ? [B] extends [A] ? true : false : false;\nconst ok: Mutual<Widget[\'f\'], Written[\'f\']> = true;\nconst holder: Mutual<Widget[\'h\'], Written[\'h\']> = true;\nconst keys: Mutual<keyof Widget[\'f\'], keyof Written[\'f\']> = true;\nconst notAny: 0 extends (1 & Widget[\'f\']) ? false : true = true;\nvoid ok; void holder; void keys; void notAny;',
+		});
+		expect(result.types).to.include('map<R>(f: (x: number) => R): R');
+		expect(result.types).to.include('get: <K extends "a" | "b">(k: K) => void');
+		expect(result.diagnostics, result.diagnostics.map(item => ts.flattenDiagnosticMessageText(item.messageText, '\n')).join('\n')).to.have.length(0);
+	});
+
+	it('prints an indexed access return type instead of expanding it', () => {
+		const result = makeProject({
+			'src/m.ts' : `${A}function mk<T> (v: T) { return { pick: <K extends keyof T>(k: K): T[K] => v[ k ] }; }\nconst api = mk({ a : 1, b : 'x' });\ndefine('Widget', function (this: { f: typeof api }, f: typeof api) { this.f = f; });\nexport type Written = typeof api;`,
+			'check.ts' : 'import type { Widget } from \'./.tactica/types\';\nimport type { Written } from \'./src/m\';\ntype Mutual<A, B> = [A] extends [B] ? [B] extends [A] ? true : false : false;\nconst ok: Mutual<Widget[\'f\'], Written> = true;\nconst keys: Mutual<keyof Widget[\'f\'], keyof Written> = true;\nconst notAny: 0 extends (1 & Widget[\'f\']) ? false : true = true;\nvoid ok; void keys; void notAny;',
+		});
+		expect(result.types).to.include('pick: <K extends "a" | "b">(k: K) => { a: number; b: string }[K]');
+		expect(result.diagnostics, result.diagnostics.map(item => ts.flattenDiagnosticMessageText(item.messageText, '\n')).join('\n')).to.have.length(0);
+	});
+
+	it('keeps a copied generic signature whose outer parameter is bound by the hoisted declaration', () => {
+		const result = makeProject({
+			'src/m.ts' : `${A}class Box<T> { constructor (public v: T) {} map<R> (f: (x: T) => R): Box<R> { return new Box(f(this.v)); } }\ndefine('Widget', function (this: { f: Box<number> }, f: Box<number>) { this.f = f; });\nexport type Written = Box<number>;`,
+			'check.ts' : 'import type { Widget } from \'./.tactica/types\';\nimport type { Written } from \'./src/m\';\ntype Mutual<A, B> = [A] extends [B] ? [B] extends [A] ? true : false : false;\nconst ok: Mutual<Widget[\'f\'], Written> = true;\nconst keys: Mutual<keyof Widget[\'f\'], keyof Written> = true;\nconst notAny: 0 extends (1 & Widget[\'f\']) ? false : true = true;\nvoid ok; void keys; void notAny;',
+		});
+		expect(result.types).to.include('map<R>(f: (x: T) => R):');
+		expect(result.diagnostics, result.diagnostics.map(item => ts.flattenDiagnosticMessageText(item.messageText, '\n')).join('\n')).to.have.length(0);
+	});
+
+	it('detects async from the callee declared return type without resolving the returned call', () => {
+		const result = makeProject({
+			'src/m.ts' : `${A}declare function load<S> (shape: S): Promise<S>;\ndefine('Widget', function (this: { v: number }, v: number) { this.v = v; return load(this); });`,
+		});
+		expect(result.registry).to.include('AsyncRegistryEntry<Widget');
+		expect(result.diagnostics, result.diagnostics.map(item => ts.flattenDiagnosticMessageText(item.messageText, '\n')).join('\n')).to.have.length(0);
+	});
+
+	it('falls back to resolving the returned call when the callee returns a bare type parameter', () => {
+		const result = makeProject({
+			'src/m.ts' : `${A}declare function wrap<T> (value: T): T;\ndefine('Widget', function (this: { v: number }, v: number) { this.v = v; return wrap(Promise.resolve(this)); });`,
+		});
+		expect(result.registry).to.include('AsyncRegistryEntry<Widget');
+		expect(result.diagnostics, result.diagnostics.map(item => ts.flattenDiagnosticMessageText(item.messageText, '\n')).join('\n')).to.have.length(0);
+	});
+
+	it('falls back to resolving the returned call when the callee overloads disagree', () => {
+		const result = makeProject({
+			'src/m.ts' : `${A}declare function pick (value: string): Promise<number>;\ndeclare function pick (value: number): string;\ndefine('Widget', function (this: { v: number }, v: number) { this.v = v; return pick('s'); });`,
+		});
+		expect(result.registry).to.include('AsyncRegistryEntry<Widget');
+		expect(result.diagnostics, result.diagnostics.map(item => ts.flattenDiagnosticMessageText(item.messageText, '\n')).join('\n')).to.have.length(0);
+	});
+
+	it('falls back to resolving the return type when a handler has several returns', () => {
+		const result = makeProject({
+			'src/m.ts' : `${A}declare function load<S> (shape: S): Promise<S>;\ndefine('Widget', function (this: { v: number }, v: number) { this.v = v; if (v > 0) { return load(this); } return load(this); });`,
+		});
+		expect(result.registry).to.include('AsyncRegistryEntry<Widget');
+		expect(result.diagnostics, result.diagnostics.map(item => ts.flattenDiagnosticMessageText(item.messageText, '\n')).join('\n')).to.have.length(0);
+	});
+
+	it('reads a handler returning a stored promise through the resolved return type', () => {
+		const result = makeProject({
+			'src/m.ts' : `${A}define('Widget', function (this: { v: number; p: Promise<void> }, v: number) { this.v = v; return this.p; });`,
+		});
+		expect(result.registry).to.include('AsyncRegistryEntry<Widget');
+		expect(result.diagnostics, result.diagnostics.map(item => ts.flattenDiagnosticMessageText(item.messageText, '\n')).join('\n')).to.have.length(0);
+	});
+
+	it('falls back to resolving the returned call when the declared return is a conditional', () => {
+		const result = makeProject({
+			'src/m.ts' : `${A}declare function maybe<S> (s: S): S extends object ? Promise<S> : S;\ndefine('Widget', function (this: { a: number }) { this.a = 1; return maybe(this); });`,
+		});
+		expect(result.registry).to.include('AsyncRegistryEntry<Widget');
+		expect(result.diagnostics, result.diagnostics.map(item => ts.flattenDiagnosticMessageText(item.messageText, '\n')).join('\n')).to.have.length(0);
+	});
+
+	it('falls back to resolving the returned call when the declared return is an indexed access', () => {
+		const result = makeProject({
+			'src/m.ts' : `${A}interface Api { a: Promise<number>; b: number }\ndeclare function pick<K extends keyof Api> (k: K): Api[K];\ndefine('Widget', function (this: { a: number }) { this.a = 1; return pick('a'); });`,
+		});
+		expect(result.registry).to.include('AsyncRegistryEntry<Widget');
+		expect(result.diagnostics, result.diagnostics.map(item => ts.flattenDiagnosticMessageText(item.messageText, '\n')).join('\n')).to.have.length(0);
+	});
+
+	it('reads declared unions and intersections in returned calls without inference when possible', () => {
+		const result = makeProject({
+			'src/m.ts' : `${A}declare function load<S> (s: S): Promise<S> | S;\ndeclare function both (s: string): string | number;\ndeclare function tied<S> (s: S): S & Promise<void>;\ndefine('Widget', function (this: { a: number }) { this.a = 1; return load(this); });\ndefine('Gadget', function (this: { a: number }) { this.a = 1; return both('s'); });\ndefine('Gizmo', function (this: { a: number }) { this.a = 1; return tied(this); });`,
+		});
+		expect(result.registry).to.not.include('AsyncRegistryEntry<Widget');
+		expect(result.registry).to.include('RegistryEntry<Widget');
+		expect(result.registry).to.not.include('AsyncRegistryEntry<Gadget');
+		expect(result.registry).to.include('AsyncRegistryEntry<Gizmo');
+		expect(result.diagnostics, result.diagnostics.map(item => ts.flattenDiagnosticMessageText(item.messageText, '\n')).join('\n')).to.have.length(0);
+	});
 });

@@ -54,6 +54,10 @@ export declare class CheckerReader {
     defineCallOf(node: ts.Expression): ts.CallExpression | undefined;
     private thenable;
     private returnsValue;
+    private returnedType;
+    private declaredReturnType;
+    private mentionsCallTypeArguments;
+    private returnedExpression;
     private inlineFunctionHandler;
     readHandler(handler: ConstructorHandler): CheckerReadResult | undefined;
     private relativeModule;
@@ -78,6 +82,8 @@ export declare class CheckerReader {
     private stripUndefined;
     private tuple;
     private params;
+    private copiedSignatureText;
+    private printedTypeParameters;
     private signature;
     private abstractSignature;
     private shape;

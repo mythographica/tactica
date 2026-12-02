@@ -7,6 +7,7 @@ import {
 } from './types';
 
 type ConstructorHandler = ts.Expression | ts.FunctionDeclaration | ts.ClassDeclaration;
+type FunctionHandler = ts.FunctionExpression | ts.ArrowFunction | ts.FunctionDeclaration;
 
 export interface CheckerReadResult {
 	properties: Map<string, PropertyInfo>;
@@ -41,10 +42,18 @@ interface TextReplacement {
 	text: string;
 }
 
+interface CopiedSignature {
+	generics: string;
+	params: Map<ts.ParameterDeclaration, string>;
+	returned?: string;
+}
+
 const isObjectType = (type: ts.Type): type is ts.ObjectType => !!(type.flags & ts.TypeFlags.Object);
 const isTypeReference = (type: ts.Type): type is ts.TypeReference =>
 	isObjectType(type) && !!(type.objectFlags & ts.ObjectFlags.Reference);
 const isTupleType = (checker: ts.TypeChecker, type: ts.Type): type is ts.TupleType => checker.isTupleType(type);
+const isIndexedAccess = (type: ts.Type): type is ts.IndexedAccessType =>
+	!!(type.flags & ts.TypeFlags.IndexedAccess);
 const isTupleTarget = (target: ts.GenericType): target is ts.TupleType => 'elementFlags' in target;
 
 /**
@@ -387,7 +396,7 @@ export class CheckerReader {
 		return result;
 	}
 
-	private returnsValue (fn: ts.FunctionExpression | ts.ArrowFunction | ts.FunctionDeclaration): boolean {
+	private returnsValue (fn: FunctionHandler): boolean {
 		if (fn.body && !ts.isBlock(fn.body)) {
 			return true;
 		}
@@ -406,6 +415,81 @@ export class CheckerReader {
 			look(fn.body);
 		}
 		return found;
+	}
+
+	private returnedType (fn: FunctionHandler, signature: ts.Signature): ts.Type | undefined {
+		const returned = this.returnedExpression(fn);
+		if (returned && ts.isCallExpression(returned)) {
+			const declared = this.declaredReturnType(returned);
+			if (declared) {
+				return declared;
+			}
+		}
+		const result = signature.getReturnType();
+		return result;
+	}
+
+	// Async detection must not resolve a returned call: inferring the
+	// callee's type arguments from a deep this chain is quadratic. The
+	// callee's declared return type answers thenable without inference.
+	// A return type still written in terms of the call's type arguments
+	// (a bare type parameter, a conditional, an indexed access, a
+	// substitution, or a union/intersection containing any of those) and
+	// overloads that disagree fall back to the resolved type (undefined).
+	private declaredReturnType (call: ts.CallExpression): ts.Type | undefined {
+		const symbol = this.real(this.checker.getSymbolAtLocation(call.expression));
+		if (!symbol) {
+			return undefined;
+		}
+		const signatures = this.checker.getTypeOfSymbol(symbol).getCallSignatures();
+		let agreed: ts.Type | undefined;
+		for (const signature of signatures) {
+			const declared = signature.getReturnType();
+			if (this.mentionsCallTypeArguments(declared)) {
+				return undefined;
+			}
+			if (agreed && agreed !== declared) {
+				return undefined;
+			}
+			agreed = declared;
+		}
+		return agreed;
+	}
+
+	private mentionsCallTypeArguments (type: ts.Type): boolean {
+		if (type.flags & ts.TypeFlags.TypeParameter) {
+			return true;
+		}
+		if (type.flags & (ts.TypeFlags.Conditional | ts.TypeFlags.IndexedAccess | ts.TypeFlags.Substitution)) {
+			return true;
+		}
+		if (type.isUnion() || type.isIntersection()) {
+			const result = type.types.some(item => this.mentionsCallTypeArguments(item));
+			return result;
+		}
+		return false;
+	}
+
+	private returnedExpression (fn: FunctionHandler): ts.Expression | undefined {
+		if (fn.body && !ts.isBlock(fn.body)) {
+			return fn.body;
+		}
+		const found: ts.Expression[] = [];
+		const look = (node: ts.Node): void => {
+			if (found.length > 1 || (ts.isFunctionLike(node) && node !== fn) || ts.isClassLike(node)) {
+				return;
+			}
+			if (ts.isReturnStatement(node) && node.expression) {
+				found.push(node.expression);
+				return;
+			}
+			ts.forEachChild(node, look);
+		};
+		if (fn.body) {
+			look(fn.body);
+		}
+		const result = found.length === 1 ? found[ 0 ] : undefined;
+		return result;
 	}
 
 	private inlineFunctionHandler (handler: ConstructorHandler): boolean {
@@ -439,7 +523,7 @@ export class CheckerReader {
 			} else if (handler.type) {
 				isAsync = this.thenable(this.checker.getTypeFromTypeNode(handler.type));
 			} else if (this.returnsValue(handler)) {
-				isAsync = this.thenable(signature.getReturnType());
+				isAsync = this.thenable(this.returnedType(handler, signature));
 			}
 			if (signature.thisParameter) {
 				own = this.checker.getTypeOfSymbol(signature.thisParameter);
@@ -697,7 +781,10 @@ export class CheckerReader {
 		return result;
 	}
 
-	private rewriteText (root: ts.Node, declaration?: NamedDeclaration, aliasName?: string): string | undefined {
+	private rewriteText (
+		root: ts.Node, declaration?: NamedDeclaration, aliasName?: string,
+		boundParameters?: ReadonlySet<ts.Symbol>
+	): string | undefined {
 		const ownParameters = new Set<ts.Symbol>();
 		const replacements: TextReplacement[] = [];
 		let unsupported = false;
@@ -723,6 +810,18 @@ export class CheckerReader {
 				const type = this.checker.getTypeAtLocation(typeName);
 				if (type.isTypeParameter()) {
 					if (type.symbol && ownParameters.has(type.symbol)) {
+						return;
+					}
+					if (boundParameters) {
+						// a type parameter bound by an enclosing declaration being
+						// printed stays as written; an unbound one (a generic
+						// factory's T) makes the copied text invalid, so the
+						// caller falls back to the checker, which knows the
+						// concrete type at the use site
+						if (type.symbol && boundParameters.has(type.symbol)) {
+							return;
+						}
+						unsupported = true;
 						return;
 					}
 					replacements.push({
@@ -1007,6 +1106,13 @@ export class CheckerReader {
 			}).join(' & ');
 			return result;
 		}
+		if (isIndexedAccess(type)) {
+			const objectPrinted = this.print(type.objectType, stack);
+			const objectText = /=>|\|/.test(objectPrinted) ? `(${objectPrinted})` : objectPrinted;
+			const indexText = this.print(type.indexType, stack);
+			const result = `${objectText}[${indexText}]`;
+			return result;
+		}
 		if (isTupleType(this.checker, type)) {
 			return this.tuple(type, stack);
 		}
@@ -1145,6 +1251,65 @@ export class CheckerReader {
 		return result;
 	}
 
+	private copiedSignatureText (
+		declaration: ts.SignatureDeclaration | ts.JSDocSignature,
+		boundParameters: ReadonlySet<ts.Symbol>
+	): CopiedSignature | undefined {
+		const generics: string[] = [];
+		for (const parameter of declaration.typeParameters ?? []) {
+			const text = this.rewriteText(parameter, undefined, undefined, boundParameters);
+			if (text === undefined) {
+				return undefined;
+			}
+			generics.push(text);
+		}
+		const params = new Map<ts.ParameterDeclaration, string>();
+		for (const parameter of declaration.parameters) {
+			if (!ts.isParameter(parameter) || !parameter.type) {
+				continue;
+			}
+			const text = this.rewriteText(parameter.type, undefined, undefined, boundParameters);
+			if (text === undefined) {
+				return undefined;
+			}
+			params.set(parameter, text);
+		}
+		let returned: string | undefined;
+		if (declaration.type && !ts.isThisTypeNode(declaration.type)) {
+			returned = this.rewriteText(declaration.type, undefined, undefined, boundParameters);
+			if (returned === undefined) {
+				return undefined;
+			}
+		}
+		const result: CopiedSignature = {
+			generics : `<${generics.join(', ')}>`,
+			params,
+			returned,
+		};
+		return result;
+	}
+
+	private printedTypeParameters (signature: ts.Signature, stack: ts.Type[]): string {
+		const parameters = signature.typeParameters ?? [];
+		if (parameters.length === 0) {
+			return '';
+		}
+		const parts = parameters.map(parameter => {
+			let text = this.checker.typeToString(parameter);
+			const constraint = this.checker.getBaseConstraintOfType(parameter);
+			if (constraint) {
+				text += ` extends ${this.print(constraint, stack)}`;
+			}
+			const fallback = this.checker.getDefaultFromTypeParameter(parameter);
+			if (fallback) {
+				text += ` = ${this.print(fallback, stack)}`;
+			}
+			return text;
+		});
+		const result = `<${parts.join(', ')}>`;
+		return result;
+	}
+
 	private signature (signature: ts.Signature, stack: ts.Type[], separator: string): string {
 		this.signatureParameters.push(signature.typeParameters ?? []);
 		try {
@@ -1160,30 +1325,43 @@ export class CheckerReader {
 			const predicateReturn = predicate?.type ? ` is ${this.print(predicate.type, stack)}` : '';
 			const ownGeneric = (declaration?.typeParameters?.length ?? 0) > 0;
 			const thisReturn = declaration?.type && ts.isThisTypeNode(declaration.type) ? 'this' : undefined;
-			const writtenReturn = thisReturn ??
-				(ownGeneric && declaration?.type ? this.rewriteText(declaration.type) : undefined);
+			// the written text is copied only when every piece rewrites
+			// cleanly; a signature whose text names an unbound outer type
+			// parameter or a value (typeof) is printed by the checker instead
+			let copied: CopiedSignature | undefined;
+			if (ownGeneric && declaration) {
+				const boundParameters = new Set<ts.Symbol>();
+				for (const parameters of this.signatureParameters) {
+					for (const parameter of parameters) {
+						if (parameter.symbol) {
+							boundParameters.add(parameter.symbol);
+						}
+					}
+				}
+				copied = this.copiedSignatureText(declaration, boundParameters);
+			}
+			const writtenReturn = thisReturn ?? (declaration?.type ? copied?.returned : undefined);
 			const returned = predicate
 				? `${asserts}${on}${predicateReturn}`
 				: writtenReturn ?? this.print(signature.getReturnType(), stack);
-			const generics = declaration?.typeParameters?.length
-				? `<${declaration.typeParameters.map(parameter => this.rewriteText(parameter)).join(', ')}>`
-				: '';
+			const generics = copied
+				? copied.generics
+				: this.printedTypeParameters(signature, stack);
 			const parameterDeclarations = declaration?.parameters;
 			const params = this.params(signature, stack).map((parameter, index) => {
 				const rest = parameter.kind === 'rest' ? '...' : '';
 				const optional = parameter.optional ? '?' : '';
 				const parameterDeclaration = parameterDeclarations?.[ index + (signature.thisParameter ? 1 : 0) ];
-				const written = ownGeneric && parameterDeclaration && ts.isParameter(parameterDeclaration) &&
-					parameterDeclaration.type
-					? this.rewriteText(parameterDeclaration.type)
+				const written = parameterDeclaration && ts.isParameter(parameterDeclaration)
+					? copied?.params.get(parameterDeclaration)
 					: undefined;
 				const type = written ?? parameter.type;
 				return `${rest}${parameter.name}${optional}: ${type}`;
 			});
 			if (signature.thisParameter) {
 				const thisDeclaration = parameterDeclarations?.[ 0 ];
-				const written = ownGeneric && thisDeclaration && ts.isParameter(thisDeclaration) && thisDeclaration.type
-					? this.rewriteText(thisDeclaration.type)
+				const written = thisDeclaration && ts.isParameter(thisDeclaration)
+					? copied?.params.get(thisDeclaration)
 					: undefined;
 				const type = written ?? this.print(this.checker.getTypeOfSymbol(signature.thisParameter), stack);
 				params.unshift(`this: ${type}`);
